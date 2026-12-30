@@ -47,8 +47,12 @@ with the sample data.
 - Filters for Today, Upcoming, All Tasks and Completed.
 - Lists, tags and places in the drawer, with creation, rename, color and icon
   editing, and deletion. Deleting a local list moves its tasks to another list.
-- Task list grouped by Overdue, Today, Tomorrow, Upcoming, Later, No date and
-  Completed, with collapsible sections and nested subtasks.
+- Task list with collapsible groups and nested subtasks, plus a sort drawer
+  with grouping (due date, start date, importance, modified, created, list),
+  sorting (due date, start date, importance, alphabetical, modified, auto,
+  created, my order), subtask and completed sorting, ordering toggles, and
+  switches for unstarted, completed, completed subtasks and completed at
+  bottom.
 - Task rows with priority colored checkboxes (a repeat icon for recurring
   tasks), due labels, notes preview with Show more, subtask counts, place
   chips and tag chips.
@@ -130,8 +134,8 @@ opens its detail page with a back arrow.
 - Advanced: clear completed tasks and reset local preferences.
 - About: version and links to tasks.org and tasks/tasks.
 
-Preferences are stored in `localStorage` for the current browser. Account
-settings and tasks live in SQLite.
+Interface preferences are stored in `localStorage` for the current browser.
+Sort settings, CalDAV accounts and tasks live in SQLite.
 
 ## Layout
 

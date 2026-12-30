@@ -565,15 +565,19 @@
     const backdrop = $('#modal-backdrop');
     if (!backdrop) return;
     backdrop.hidden = false;
+    let target = null;
     $all('.modal-card', backdrop).forEach((card) => {
       card.hidden = card.id !== id;
+      if (!card.hidden) target = card;
     });
+    backdrop.classList.toggle('sheet-open', Boolean(target && target.classList.contains('sort-sheet')));
   }
 
   function closeModal() {
     const backdrop = $('#modal-backdrop');
     if (!backdrop) return;
     backdrop.hidden = true;
+    backdrop.classList.remove('sheet-open');
     $all('.modal-card', backdrop).forEach((card) => {
       card.hidden = true;
     });
@@ -662,6 +666,7 @@
         newEditorScroll.scrollTop = oldEditorTop;
       }
       closeModal();
+      if (options.reopenSort) openSortDrawer('main');
     } catch (error) {
       if (seq !== navSeq) return;
       showSnackbar('Something went wrong');
@@ -1676,6 +1681,39 @@
     searchDebounce = setTimeout(() => navigateSearch(value), 250);
   }
 
+  /* ---------- Sort drawer ---------- */
+
+  function showSortPanel(panel) {
+    const modal = $('#modal-sort');
+    if (!modal) return;
+    $all('[data-sort-panel]', modal).forEach((element) => {
+      element.hidden = element.dataset.sortPanel !== panel;
+    });
+  }
+
+  function openSortDrawer(panel = 'main') {
+    if (!$('#modal-sort')) return;
+    showSortPanel(panel);
+    openModal('modal-sort');
+  }
+
+  async function updateSortSettings(patch) {
+    try {
+      const response = await fetch('/api/sort-settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (!response.ok) throw new Error('sort update failed');
+      await navigate(window.location.pathname + window.location.search, 'replace', {
+        reopenSort: true,
+      });
+    } catch (error) {
+      showSnackbar('Could not update sort settings');
+      console.error(error);
+    }
+  }
+
   /* ---------- Action dispatch ---------- */
 
   function handleAction(action, element, event) {
@@ -1712,8 +1750,26 @@
         applySettings();
         return true;
       case 'open-sort':
-        openModal('modal-sort');
+        openSortDrawer('main');
         return true;
+      case 'sort-open-picker':
+        showSortPanel(element.dataset.panel || 'main');
+        return true;
+      case 'sort-picker-back':
+        showSortPanel('main');
+        return true;
+      case 'sort-set': {
+        const field = element.dataset.field;
+        const value = element.dataset.value;
+        if (field) updateSortSettings({ [field]: value });
+        return true;
+      }
+      case 'sort-toggle': {
+        const field = element.dataset.field;
+        if (!field) return true;
+        updateSortSettings({ [field]: element.dataset.current !== 'true' });
+        return true;
+      }
       case 'open-search': {
         const app = getApp();
         if (!app || app.dataset.view !== 'search') {
@@ -1962,6 +2018,11 @@
       updateAccountInterval(target);
       return;
     }
+    if (target.matches('[data-sort-bool]')) {
+      const field = target.dataset.sortBool;
+      if (field) updateSortSettings({ [field]: target.checked });
+      return;
+    }
     if (target.matches('[data-setting]')) {
       const key = target.dataset.setting;
       if (!key) return;
@@ -1988,6 +2049,16 @@
       return;
     }
     const target = event.target;
+    if (
+      (event.key === 'Enter' || event.key === ' ') &&
+      target &&
+      target.matches &&
+      target.matches('.sort-row[role="button"]')
+    ) {
+      event.preventDefault();
+      target.click();
+      return;
+    }
     if ((event.key === 'Enter' || event.key === ' ') && target && target.matches && target.matches('[data-nav]')) {
       if (target.tagName !== 'BUTTON') {
         event.preventDefault();

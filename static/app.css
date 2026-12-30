@@ -2428,3 +2428,169 @@ a {
 .hide-editor-subtasks .editor-section-subtasks {
   display: none !important;
 }
+
+/* ---------- Sort drawer ---------- */
+
+.modal-backdrop.sheet-open {
+  align-items: flex-end;
+  padding: 0;
+}
+
+.modal-backdrop.sheet-open .sort-sheet {
+  width: 100%;
+  max-width: 480px;
+  max-height: 85vh;
+  border-radius: 28px 28px 0 0;
+}
+
+.sort-sheet {
+  overflow-y: auto;
+}
+
+.sort-grabber {
+  width: 32px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--outline-variant);
+  margin: 12px auto 4px;
+  flex-shrink: 0;
+}
+
+.sort-sheet .sort-header {
+  padding: 12px 20px 8px;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.sort-sheet .sort-header h2 {
+  flex: 1;
+}
+
+.sort-main-body {
+  padding: 0 0 24px;
+}
+
+.sort-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 24px;
+  cursor: pointer;
+  outline: none;
+}
+
+.sort-row:hover,
+.sort-row:focus-visible {
+  background: color-mix(in srgb, var(--on-surface) 6%, transparent);
+}
+
+.sort-row-icon {
+  font-size: 24px;
+  color: var(--on-surface-variant);
+  opacity: 0.6;
+}
+
+.sort-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sort-row-title {
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--on-surface);
+}
+
+.sort-row-body {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--on-surface-variant);
+}
+
+.sort-order-btn {
+  min-height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sort-order-btn .material-symbols-outlined {
+  font-size: 18px;
+}
+
+.sort-divider {
+  height: 1px;
+  background: var(--outline-variant);
+  margin: 8px 24px;
+  opacity: 0.7;
+}
+
+.sort-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 24px;
+  cursor: pointer;
+}
+
+.sort-switch-label {
+  flex: 1;
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--on-surface);
+}
+
+.sort-options {
+  padding: 4px 8px 24px;
+}
+
+.sort-option {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  padding: 12px 16px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--on-surface);
+  text-align: left;
+  font-size: 16px;
+  line-height: 24px;
+  cursor: pointer;
+}
+
+.sort-option:hover {
+  background: color-mix(in srgb, var(--on-surface) 8%, transparent);
+}
+
+.sort-radio {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--on-surface-variant);
+  position: relative;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.sort-option.selected .sort-radio {
+  border-color: var(--primary);
+}
+
+.sort-option.selected .sort-radio::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
+.sort-option-label {
+  flex: 1;
+  min-width: 0;
+}

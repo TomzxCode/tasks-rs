@@ -7,10 +7,9 @@ use serde::Deserialize;
 
 use crate::models::{CalDavAccount, Place, Tag, Task, TaskList};
 use crate::view::{
-    bucket_for, build_url, compute_counts, content_color, due_display, format_time_12,
-    is_recurring, parse_date, recurrence_display, reminder_display, row_due_label, sort_tasks,
-    start_display,
-    task_matches_view, today, url_encode, Counts, View,
+    build_url, compute_counts, content_color, due_display, format_time_12, group_bucket,
+    is_recurring, parse_date, recurrence_display, reminder_display, row_due_label,
+    sort_tasks_by, start_display, today, url_encode, Counts, SortSettings, View,
 };
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -39,6 +38,8 @@ pub struct PageData {
     pub sort: String,
     pub counts: Counts,
     pub revision: u64,
+    pub sort_settings: SortSettings,
+    pub list_names: HashMap<i64, String>,
 }
 
 pub const PRESET_COLORS: &[(&str, &str)] = &[
@@ -138,12 +139,12 @@ pub fn render_page(
     let tasks = crate::db::all_tasks(conn)?;
     let today = today();
     let view = View::parse(query.view.as_deref(), &lists, &tags, &places);
-    let sort = match query.sort.as_deref() {
-        Some("priority") => "priority".to_string(),
-        Some("title") => "title".to_string(),
-        Some("created") => "created".to_string(),
-        _ => "due".to_string(),
-    };
+    let sort_settings = SortSettings::load(conn)?;
+    let sort = sort_settings.sort.clone();
+    let list_names: HashMap<i64, String> = lists
+        .iter()
+        .map(|list| (list.id, list.name.clone()))
+        .collect();
     let counts = compute_counts(&tasks, today);
     let data = PageData {
         lists,
@@ -157,6 +158,8 @@ pub fn render_page(
         sort,
         counts,
         revision,
+        sort_settings,
+        list_names,
     };
     Ok(render_app(&data).into_string())
 }
@@ -570,15 +573,38 @@ fn render_empty_state(view: &View, q: &str) -> Markup {
     }
 }
 
-fn build_children(tasks: &[Task]) -> HashMap<i64, Vec<Task>> {
+fn is_hidden_by_start(task: &Task, today: NaiveDate) -> bool {
+    task.start_date
+        .as_deref()
+        .and_then(parse_date)
+        .is_some_and(|start| start > today)
+}
+
+fn build_children(
+    tasks: &[Task],
+    settings: &SortSettings,
+    list_names: &HashMap<i64, String>,
+    today: NaiveDate,
+) -> HashMap<i64, Vec<Task>> {
     let mut children: HashMap<i64, Vec<Task>> = HashMap::new();
     for task in tasks {
         if let Some(parent_id) = task.parent_id {
+            if task.completed && !settings.show_completed_subtasks {
+                continue;
+            }
+            if !settings.show_unstarted && is_hidden_by_start(task, today) {
+                continue;
+            }
             children.entry(parent_id).or_default().push(task.clone());
         }
     }
     for list in children.values_mut() {
-        list.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
+        sort_tasks_by(
+            list,
+            &settings.subtask_sort,
+            settings.subtask_asc,
+            list_names,
+        );
     }
     children
 }
@@ -592,19 +618,69 @@ fn descendants_count(task_id: i64, children: &HashMap<i64, Vec<Task>>) -> usize 
         .sum()
 }
 
+fn matches_view_with_settings(
+    task: &Task,
+    view: &View,
+    query: &str,
+    today: NaiveDate,
+    settings: &SortSettings,
+) -> bool {
+    if !settings.show_unstarted && is_hidden_by_start(task, today) {
+        return false;
+    }
+    match view {
+        View::Completed => task.completed,
+        View::Search => {
+            let needle = query.trim().to_lowercase();
+            if needle.is_empty() {
+                return false;
+            }
+            let matches_text = task.title.to_lowercase().contains(&needle)
+                || task.notes.to_lowercase().contains(&needle);
+            if !matches_text {
+                return false;
+            }
+            settings.show_completed || !task.completed
+        }
+        _ => {
+            if task.completed && !settings.show_completed {
+                return false;
+            }
+            match view {
+                View::Today => task
+                    .due_date
+                    .as_deref()
+                    .and_then(parse_date)
+                    .is_some_and(|due| due <= today),
+                View::Upcoming => task
+                    .due_date
+                    .as_deref()
+                    .and_then(parse_date)
+                    .is_some_and(|due| due > today),
+                View::All => true,
+                View::List(id) => task.list_id == *id,
+                View::Tag(id) => task.tags.contains(id),
+                View::Place(id) => task.place_id == Some(*id),
+                _ => false,
+            }
+        }
+    }
+}
+
 fn matches_deep(
     task_id: i64,
     children: &HashMap<i64, Vec<Task>>,
     view: &View,
     query: &str,
     today: NaiveDate,
+    settings: &SortSettings,
 ) -> bool {
     let Some(kids) = children.get(&task_id) else {
         return false;
     };
     kids.iter().any(|child| {
-        task_matches_view(child, view, query, today)
-            || matches_deep(child.id, children, view, query, today)
+        matches_view_with_settings(child, view, query, today, settings)
+            || matches_deep(child.id, children, view, query, today, settings)
     })
 }
 
@@ -614,8 +690,9 @@ fn matches_with_ancestors(
     view: &View,
     q: &str,
     today: NaiveDate,
+    settings: &SortSettings,
 ) -> bool {
-    if task_matches_view(task, view, q, today) {
+    if matches_view_with_settings(task, view, q, today, settings) {
         return true;
     }
     let mut cursor = task.parent_id;
@@ -623,7 +700,7 @@ fn matches_with_ancestors(
         let Some(parent) = by_id.get(&parent_id) else {
             break;
         };
-        if task_matches_view(parent, view, q, today) {
+        if matches_view_with_settings(parent, view, q, today, settings) {
             return true;
         }
         cursor = parent.parent_id;
@@ -637,13 +714,14 @@ fn has_matching_ancestor(
     view: &View,
     q: &str,
     today: NaiveDate,
+    settings: &SortSettings,
 ) -> bool {
     let mut cursor = task.parent_id;
     while let Some(parent_id) = cursor {
         let Some(parent) = by_id.get(&parent_id) else {
             break;
         };
-        if task_matches_view(parent, view, q, today) {
+        if matches_view_with_settings(parent, view, q, today, settings) {
             return true;
         }
         cursor = parent.parent_id;
@@ -652,81 +730,162 @@ fn has_matching_ancestor(
 }
 
 fn top_level_matches(data: &PageData, children: &HashMap<i64, Vec<Task>>, q: &str) -> Vec<Task> {
+    let settings = &data.sort_settings;
     let by_id: HashMap<i64, &Task> = data.tasks.iter().map(|task| (task.id, task)).collect();
     let mut result: Vec<Task> = Vec::new();
     let nested_views = matches!(data.view, View::Search | View::Tag(_) | View::Place(_));
     for task in &data.tasks {
         let is_top = task.parent_id.is_none();
         if is_top {
-            let direct = task_matches_view(task, &data.view, q, data.today);
-            let deep = nested_views && matches_deep(task.id, children, &data.view, q, data.today);
+            let direct = matches_view_with_settings(task, &data.view, q, data.today, settings);
+            let deep = nested_views
+                && matches_deep(task.id, children, &data.view, q, data.today, settings);
             if direct || deep {
                 result.push(task.clone());
             }
         } else if nested_views {
-            let matches_self =
-                task_matches_view(task, &data.view, q, data.today)
-                    || matches_deep(task.id, children, &data.view, q, data.today);
+            let matches_self = matches_view_with_settings(task, &data.view, q, data.today, settings)
+                || matches_deep(task.id, children, &data.view, q, data.today, settings);
             if matches_self
-                && !has_matching_ancestor(task, &by_id, &data.view, q, data.today)
-                && matches_with_ancestors(task, &by_id, &data.view, q, data.today)
+                && !has_matching_ancestor(task, &by_id, &data.view, q, data.today, settings)
+                && matches_with_ancestors(task, &by_id, &data.view, q, data.today, settings)
             {
                 result.push(task.clone());
             }
         }
     }
-    sort_tasks(&mut result, &data.sort);
     result
 }
 
+fn render_section(label: &str, key: &str, rows: &[Markup]) -> Markup {
+    html! {
+        section class="task-section" data-section=(label) {
+            button type="button" class="section-header" data-action="toggle-section" data-section-key=(key) aria-expanded="true" {
+                span class="section-label" { (label) }
+                span class="material-symbols-outlined section-chevron" aria-hidden="true" { "keyboard_arrow_down" }
+            }
+            div class="section-body" {
+                @for row in rows { (row) }
+            }
+        }
+    }
+}
+
+fn render_grouped_tasks(
+    data: &PageData,
+    tasks: &mut Vec<Task>,
+    children: &HashMap<i64, Vec<Task>>,
+    group_mode: &str,
+    group_asc: bool,
+    sort_mode: &str,
+    sort_asc: bool,
+) -> Markup {
+    if tasks.is_empty() {
+        return html! {};
+    }
+    sort_tasks_by(tasks, sort_mode, sort_asc, &data.list_names);
+    if group_mode == "none" {
+        let rows: Vec<Markup> = tasks
+            .iter()
+            .map(|task| render_task_tree(task, 0, children, data))
+            .collect();
+        return html! {
+            div class="task-section flat" {
+                @for row in rows { (row) }
+            }
+        };
+    }
+    let mut buckets: Vec<(String, String, Vec<Task>)> = Vec::new();
+    for task in tasks.iter() {
+        let (key, label) = group_bucket(task, group_mode, data.today, &data.list_names);
+        if let Some(existing) = buckets.iter_mut().find(|(bucket_key, _, _)| *bucket_key == key) {
+            existing.2.push(task.clone());
+        } else {
+            buckets.push((key, label, vec![task.clone()]));
+        }
+    }
+    buckets.sort_by(|a, b| {
+        if group_asc {
+            a.0.cmp(&b.0)
+        } else {
+            b.0.cmp(&a.0)
+        }
+    });
+    let mut sections = Vec::new();
+    for (_, label, mut bucket_tasks) in buckets {
+        sort_tasks_by(&mut bucket_tasks, sort_mode, sort_asc, &data.list_names);
+        let rows: Vec<Markup> = bucket_tasks
+            .iter()
+            .map(|task| render_task_tree(task, 0, children, data))
+            .collect();
+        let key = format!("{}:{}:{}", data.view.raw(), group_mode, label);
+        sections.push(render_section(&label, &key, &rows));
+    }
+    html! {
+        @for section in sections { (section) }
+    }
+}
+
 fn render_task_content(data: &PageData, query: &str) -> Markup {
-    let children = build_children(&data.tasks);
+    let settings = &data.sort_settings;
+    let children = build_children(&data.tasks, settings, &data.list_names, data.today);
     let top = top_level_matches(data, &children, query);
     if top.is_empty() {
         return render_empty_state(&data.view, query);
     }
+    let completed_bottom = settings.show_completed
+        && settings.completed_at_bottom
+        && data.view != View::Completed;
 
-    if data.sort == "due" {
-        let mut buckets: Vec<(&'static str, u8, Vec<Task>)> = Vec::new();
-        for task in top {
-            let (label, order) = bucket_for(&task, data.today, &data.view);
-            if let Some(existing) = buckets.iter_mut().find(|(name, _, _)| *name == label) {
-                existing.2.push(task);
-            } else {
-                buckets.push((label, order, vec![task]));
-            }
+    if completed_bottom {
+        let (mut active, mut completed): (Vec<Task>, Vec<Task>) =
+            top.into_iter().partition(|task| !task.completed);
+        let mut parts: Vec<Markup> = Vec::new();
+        if !active.is_empty() {
+            parts.push(render_grouped_tasks(
+                data,
+                &mut active,
+                &children,
+                &settings.group,
+                settings.group_asc,
+                &settings.sort,
+                settings.sort_asc,
+            ));
         }
-        buckets.sort_by_key(|(_, order, _)| *order);
-        let mut markup = Vec::new();
-        for (label, _, tasks) in buckets {
-            let rows: Vec<Markup> = tasks
+        if !completed.is_empty() {
+            sort_tasks_by(
+                &mut completed,
+                &settings.completed_sort,
+                settings.completed_asc,
+                &data.list_names,
+            );
+            let rows: Vec<Markup> = completed
                 .iter()
                 .map(|task| render_task_tree(task, 0, &children, data))
                 .collect();
-            let key = format!("{}:{}", data.view.raw(), label);
-            markup.push(html! {
-                section class="task-section" data-section=(label) {
-                    button type="button" class="section-header" data-action="toggle-section" data-section-key=(key) aria-expanded="true" {
-                        span class="section-label" { (label) }
-                        span class="material-symbols-outlined section-chevron" aria-hidden="true" { "keyboard_arrow_down" }
-                    }
-                    div class="section-body" {
-                        @for row in rows { (row) }
-                    }
-                }
-            });
+            let key = format!("{}:completed-bottom", data.view.raw());
+            parts.push(render_section("Completed", &key, &rows));
         }
-        html! { @for section in markup { (section) } }
+        html! { @for part in parts { (part) } }
     } else {
-        let rows: Vec<Markup> = top
-            .iter()
-            .map(|task| render_task_tree(task, 0, &children, data))
-            .collect();
-        html! {
-            div class="task-section flat" {
-                @for row in rows { (row) }
-            }
-        }
+        let mut top = top;
+        let (sort_mode, sort_asc) = if data.view == View::Completed {
+            (
+                settings.completed_sort.as_str(),
+                settings.completed_asc,
+            )
+        } else {
+            (settings.sort.as_str(), settings.sort_asc)
+        };
+        render_grouped_tasks(
+            data,
+            &mut top,
+            &children,
+            &settings.group,
+            settings.group_asc,
+            sort_mode,
+            sort_asc,
+        )
     }
 }
 
@@ -760,7 +919,11 @@ fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &
         classes.push_str(" nested");
     }
     let style = format!("--indent: {indent};");
-    let due_label = row_due_label(task, data.today, data.sort == "due");
+    let due_label = row_due_label(
+        task,
+        data.today,
+        data.sort_settings.group == "due",
+    );
     let due_time_raw = task.due_time.as_deref().filter(|time| {
         due_label
             .as_ref()
@@ -1234,24 +1397,7 @@ fn render_modals(data: &PageData) -> Markup {
                 }
             }
 
-            div class="modal-card" id="modal-sort" hidden {
-                div class="modal-header" {
-                    h2 { "Sort" }
-                    button type="button" class="icon-btn" data-close-modal aria-label="Close" { (sym("close", false)) }
-                }
-                div class="modal-body" {
-                    div class="option-list" {
-                        @for (value, label, icon) in [
-                            ("due", "Due date", "schedule"),
-                            ("priority", "Priority", "flag"),
-                            ("title", "Title", "abc"),
-                            ("created", "Newest", "new_releases"),
-                        ] {
-                            (render_sort_option(data, value, label, icon))
-                        }
-                    }
-                }
-            }
+            (render_sort_drawer(data))
 
             div class="modal-card" id="modal-caldav" hidden {
                 div class="modal-header" {
@@ -1369,27 +1515,6 @@ fn render_subtask_row(sub: &Task) -> Markup {
             button type="button" class="icon-btn icon-btn-sm subtask-remove" data-action="remove-subtask-row" aria-label="Delete subtask" {
                 (sym("close", false))
             }
-        }
-    }
-}
-
-fn render_sort_option(data: &PageData, value: &str, label: &str, icon: &str) -> Markup {
-    let href = build_url(
-        &data.view.raw(),
-        current_q(data),
-        data.query.task.as_deref(),
-        Some(value),
-    );
-    let class = if data.sort == value {
-        "option-row selected"
-    } else {
-        "option-row"
-    };
-    html! {
-        a class=(class) href=(href) {
-            (sym(icon, false))
-            span class="option-label" { (label) }
-            span class="material-symbols-outlined option-check" aria-hidden="true" { "check" }
         }
     }
 }
@@ -1804,6 +1929,179 @@ fn render_settings_detail(data: &PageData, section: &str) -> Markup {
                         (content)
                     }
                 }
+            }
+        }
+    }
+}
+
+
+/* ---------- Sort drawer ---------- */
+
+const GROUP_OPTIONS: &[(&str, &str)] = &[
+    ("none", "None"),
+    ("due", "Due date"),
+    ("start", "Start date"),
+    ("priority", "Importance"),
+    ("updated", "Modified"),
+    ("created", "Created"),
+    ("list", "List"),
+];
+
+const SORT_OPTIONS: &[(&str, &str)] = &[
+    ("due", "Due date"),
+    ("start", "Start date"),
+    ("priority", "Importance"),
+    ("title", "Alphabetical"),
+    ("updated", "Modified"),
+    ("auto", "Auto"),
+    ("created", "Created"),
+    ("manual", "My order"),
+];
+
+const SUBTASK_OPTIONS: &[(&str, &str)] = &[
+    ("manual", "My order"),
+    ("due", "Due date"),
+    ("start", "Start date"),
+    ("priority", "Importance"),
+    ("title", "Alphabetical"),
+    ("updated", "Modified"),
+    ("auto", "Auto"),
+    ("created", "Created"),
+];
+
+const COMPLETED_OPTIONS: &[(&str, &str)] = &[
+    ("completed", "Completed"),
+    ("due", "Due date"),
+    ("start", "Start date"),
+    ("priority", "Importance"),
+    ("title", "Alphabetical"),
+    ("updated", "Modified"),
+    ("created", "Created"),
+];
+
+fn option_label(options: &[(&str, &str)], value: &str) -> String {
+    options
+        .iter()
+        .find(|(key, _)| *key == value)
+        .map(|(_, label)| (*label).to_string())
+        .unwrap_or_else(|| value.to_string())
+}
+
+fn render_sort_row(
+    icon: &str,
+    title: &str,
+    body: &str,
+    ordering: Option<(&str, bool, bool)>,
+    picker: &str,
+) -> Markup {
+    html! {
+        div class="sort-row" data-action="sort-open-picker" data-panel=(picker) role="button" tabindex="0" {
+            span class="material-symbols-outlined sort-row-icon" aria-hidden="true" { (icon) }
+            div class="sort-row-text" {
+                div class="sort-row-title" { (title) }
+                div class="sort-row-body" { (body) }
+            }
+            @if let Some((field, ascending, show)) = ordering {
+                @if show {
+                    button type="button" class="btn-tonal sort-order-btn" data-action="sort-toggle" data-field=(field) data-current=(if ascending { "true" } else { "false" }) {
+                        (sym(if ascending { "arrow_upward" } else { "arrow_downward" }, false))
+                        span { (if ascending { "Ascending" } else { "Descending" }) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_sort_switch(title: &str, field: &str, checked: bool) -> Markup {
+    html! {
+        label class="sort-switch-row" {
+            span class="sort-switch-label" { (title) }
+            input type="checkbox" class="switch" data-sort-bool=(field) data-current=(if checked { "true" } else { "false" }) checked[checked];
+        }
+    }
+}
+
+fn render_sort_picker_panel(
+    panel: &str,
+    title: &str,
+    options: &[(&str, &str)],
+    current: &str,
+    field: &str,
+) -> Markup {
+    html! {
+        div class="sort-panel" data-sort-panel=(panel) hidden {
+            div class="modal-header sort-header" {
+                button type="button" class="icon-btn" data-action="sort-picker-back" aria-label="Back" {
+                    (sym("arrow_back", false))
+                }
+                h2 { (title) }
+            }
+            div class="modal-body sort-options" {
+                @for (value, label) in options {
+                    button type="button" class=(if *value == current { "sort-option selected" } else { "sort-option" }) data-action="sort-set" data-field=(field) data-value=(value) {
+                        span class="sort-radio" aria-hidden="true" {}
+                        span class="sort-option-label" { (label) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_sort_drawer(data: &PageData) -> Markup {
+    let settings = &data.sort_settings;
+    let searching = data.view == View::Search;
+    let group_label = option_label(GROUP_OPTIONS, &settings.group);
+    let sort_label = option_label(SORT_OPTIONS, &settings.sort);
+    let subtask_label = option_label(SUBTASK_OPTIONS, &settings.subtask_sort);
+    let completed_label = option_label(COMPLETED_OPTIONS, &settings.completed_sort);
+    html! {
+        div class="modal-card sort-sheet" id="modal-sort" hidden {
+            div class="sort-grabber" aria-hidden="true" {}
+            div class="sort-panel" data-sort-panel="main" {
+                div class="modal-header sort-header" {
+                    h2 { "Sort" }
+                    button type="button" class="icon-btn" data-close-modal aria-label="Close" {
+                        (sym("close", false))
+                    }
+                }
+                div class="modal-body sort-main-body" {
+                    @if !searching {
+                        (render_sort_row("expand_circle_down", "Grouping", &group_label, Some(("group_asc", settings.group_asc, settings.group != "none")), "group"))
+                    }
+                    (render_sort_row("swap_vert", "Sorting", &sort_label, Some(("sort_asc", settings.sort_asc, settings.sort != "manual")), "sort"))
+                    @if !searching {
+                        @if settings.sort != "manual" {
+                            (render_sort_row("subdirectory_arrow_right", "Subtasks", &subtask_label, Some(("subtask_asc", settings.subtask_asc, settings.subtask_sort != "manual")), "subtask"))
+                        }
+                        @if settings.show_completed && settings.completed_at_bottom {
+                            (render_sort_row("check_circle", "Completed", &completed_label, Some(("completed_asc", settings.completed_asc, true)), "completed"))
+                        }
+                        div class="sort-divider" {}
+                        (render_sort_switch("Show unstarted", "show_unstarted", settings.show_unstarted))
+                        (render_sort_switch("Show completed", "show_completed", settings.show_completed))
+                        @if settings.show_completed {
+                            (render_sort_switch("Show completed subtasks", "show_completed_subtasks", settings.show_completed_subtasks))
+                            (render_sort_switch("Completed tasks at bottom", "completed_at_bottom", settings.completed_at_bottom))
+                        }
+                    } @else {
+                        div class="sort-divider" {}
+                        (render_sort_switch("Show unstarted", "show_unstarted", settings.show_unstarted))
+                        (render_sort_switch("Show completed", "show_completed", settings.show_completed))
+                        @if settings.show_completed {
+                            (render_sort_switch("Completed tasks at bottom", "completed_at_bottom", settings.completed_at_bottom))
+                        }
+                    }
+                }
+            }
+            @if !searching {
+                (render_sort_picker_panel("group", "Grouping", GROUP_OPTIONS, &settings.group, "group"))
+            }
+            (render_sort_picker_panel("sort", "Sorting", SORT_OPTIONS, &settings.sort, "sort"))
+            @if !searching {
+                (render_sort_picker_panel("subtask", "Subtasks", SUBTASK_OPTIONS, &settings.subtask_sort, "subtask_sort"))
+                (render_sort_picker_panel("completed", "Completed", COMPLETED_OPTIONS, &settings.completed_sort, "completed_sort"))
             }
         }
     }

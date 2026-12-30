@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::{Datelike, Duration, Local, NaiveDate};
+use serde::Serialize;
 
 use crate::models::{Place, Tag, Task, TaskList};
 
@@ -347,7 +348,7 @@ pub fn build_url(
     view: &str,
     q: Option<&str>,
     task: Option<&str>,
-    sort: Option<&str>,
+    _sort: Option<&str>,
 ) -> String {
     let mut params: Vec<String> = Vec::new();
     params.push(format!("view={}", url_encode(view)));
@@ -357,53 +358,348 @@ pub fn build_url(
     if let Some(task) = task {
         params.push(format!("task={}", url_encode(task)));
     }
-    if let Some(sort) = sort.filter(|value| !value.is_empty() && *value != "due") {
-        params.push(format!("sort={}", url_encode(sort)));
-    }
     format!("/?{}", params.join("&"))
 }
 
-/// Ordering used to sort top-level tasks for each sort mode.
-pub fn sort_tasks(tasks: &mut [Task], sort: &str) {
-    let key_due = |task: &Task| -> (u8, String, String) {
-        match &task.due_date {
-            Some(date) => (
-                0,
-                date.clone(),
-                task.due_time.clone().unwrap_or_else(|| "99:99".into()),
+#[derive(Clone, Debug, Serialize)]
+pub struct SortSettings {
+    pub sort: String,
+    pub sort_asc: bool,
+    pub group: String,
+    pub group_asc: bool,
+    pub subtask_sort: String,
+    pub subtask_asc: bool,
+    pub completed_sort: String,
+    pub completed_asc: bool,
+    pub show_completed: bool,
+    pub show_completed_subtasks: bool,
+    pub completed_at_bottom: bool,
+    pub show_unstarted: bool,
+}
+
+impl Default for SortSettings {
+    fn default() -> Self {
+        Self {
+            sort: "due".into(),
+            sort_asc: true,
+            group: "due".into(),
+            group_asc: true,
+            subtask_sort: "manual".into(),
+            subtask_asc: true,
+            completed_sort: "completed".into(),
+            completed_asc: false,
+            show_completed: false,
+            show_completed_subtasks: true,
+            completed_at_bottom: true,
+            show_unstarted: true,
+        }
+    }
+}
+
+pub fn normalize_sort_mode(value: &str) -> &'static str {
+    match value {
+        "due" | "start" | "priority" | "title" | "updated" | "created" | "list" | "auto"
+        | "manual" => match value {
+            "due" => "due",
+            "start" => "start",
+            "priority" | "importance" => "priority",
+            "title" | "alpha" => "title",
+            "updated" | "modified" => "updated",
+            "created" => "created",
+            "list" => "list",
+            "auto" => "auto",
+            _ => "manual",
+        },
+        _ => "due",
+    }
+}
+
+pub fn normalize_group_mode(value: &str) -> &'static str {
+    match value {
+        "none" => "none",
+        "due" => "due",
+        "start" => "start",
+        "priority" | "importance" => "priority",
+        "updated" | "modified" => "updated",
+        "created" => "created",
+        "list" => "list",
+        _ => "due",
+    }
+}
+
+pub fn normalize_subtask_sort(value: &str) -> &'static str {
+    match value {
+        "manual" | "due" | "start" | "priority" | "title" | "updated" | "created" | "auto" => {
+            match value {
+                "manual" => "manual",
+                "due" => "due",
+                "start" => "start",
+                "priority" | "importance" => "priority",
+                "title" | "alpha" => "title",
+                "updated" | "modified" => "updated",
+                "created" => "created",
+                _ => "auto",
+            }
+        }
+        _ => "manual",
+    }
+}
+
+pub fn normalize_completed_sort(value: &str) -> &'static str {
+    match value {
+        "completed" => "completed",
+        "due" => "due",
+        "start" => "start",
+        "priority" | "importance" => "priority",
+        "title" | "alpha" => "title",
+        "updated" | "modified" => "updated",
+        "created" => "created",
+        _ => "completed",
+    }
+}
+
+pub fn default_sort_ascending(mode: &str) -> bool {
+    !matches!(mode, "updated" | "created" | "priority")
+}
+
+pub fn default_group_ascending(mode: &str) -> bool {
+    !matches!(mode, "updated" | "created" | "priority")
+}
+
+pub fn default_subtask_ascending(mode: &str) -> bool {
+    !matches!(mode, "updated" | "created" | "priority")
+}
+
+pub fn default_completed_ascending(mode: &str) -> bool {
+    !matches!(mode, "completed" | "updated" | "created" | "priority")
+}
+
+fn parse_bool_setting(value: Option<&String>, default: bool) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()) {
+        Some(value) if matches!(value.as_str(), "1" | "true" | "yes" | "on") => true,
+        Some(value) if matches!(value.as_str(), "0" | "false" | "no" | "off") => false,
+        _ => default,
+    }
+}
+
+impl SortSettings {
+    pub fn from_map(map: &HashMap<String, String>) -> Self {
+        let defaults = Self::default();
+        let sort = map
+            .get("sort")
+            .map(|value| normalize_sort_mode(value))
+            .unwrap_or("due");
+        let group = map
+            .get("group")
+            .map(|value| normalize_group_mode(value))
+            .unwrap_or("due");
+        let subtask_sort = map
+            .get("subtask_sort")
+            .map(|value| normalize_subtask_sort(value))
+            .unwrap_or("manual");
+        let completed_sort = map
+            .get("completed_sort")
+            .map(|value| normalize_completed_sort(value))
+            .unwrap_or("completed");
+        Self {
+            sort: sort.to_string(),
+            sort_asc: parse_bool_setting(map.get("sort_asc"), default_sort_ascending(sort)),
+            group: group.to_string(),
+            group_asc: parse_bool_setting(map.get("group_asc"), default_group_ascending(group)),
+            subtask_sort: subtask_sort.to_string(),
+            subtask_asc: parse_bool_setting(
+                map.get("subtask_asc"),
+                default_subtask_ascending(subtask_sort),
             ),
-            None => (1, String::new(), String::new()),
+            completed_sort: completed_sort.to_string(),
+            completed_asc: parse_bool_setting(
+                map.get("completed_asc"),
+                default_completed_ascending(completed_sort),
+            ),
+            show_completed: parse_bool_setting(map.get("show_completed"), defaults.show_completed),
+            show_completed_subtasks: parse_bool_setting(
+                map.get("show_completed_subtasks"),
+                defaults.show_completed_subtasks,
+            ),
+            completed_at_bottom: parse_bool_setting(
+                map.get("completed_at_bottom"),
+                defaults.completed_at_bottom,
+            ),
+            show_unstarted: parse_bool_setting(map.get("show_unstarted"), defaults.show_unstarted),
         }
-    };
+    }
+
+    pub fn load(conn: &rusqlite::Connection) -> rusqlite::Result<Self> {
+        let map = crate::db::all_settings(conn)?;
+        Ok(Self::from_map(&map))
+    }
+}
+
+fn order_with_dir(order: std::cmp::Ordering, ascending: bool) -> std::cmp::Ordering {
+    if ascending {
+        order
+    } else {
+        order.reverse()
+    }
+}
+
+fn compare_optional_date(
+    a: Option<NaiveDate>,
+    b: Option<NaiveDate>,
+    ascending: bool,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Some(a), Some(b)) => order_with_dir(a.cmp(&b), ascending),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn due_key(task: &Task) -> Option<(NaiveDate, String)> {
+    task.due_date.as_deref().and_then(parse_date).map(|date| {
+        (
+            date,
+            task.due_time
+                .clone()
+                .unwrap_or_else(|| "99:99".to_string()),
+        )
+    })
+}
+
+fn compare_due(a: &Task, b: &Task, ascending: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (due_key(a), due_key(b)) {
+        (Some(a), Some(b)) => order_with_dir(a.cmp(&b), ascending),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+pub fn compare_tasks(
+    a: &Task,
+    b: &Task,
+    mode: &str,
+    ascending: bool,
+    list_names: &HashMap<i64, String>,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match mode {
+        "due" | "auto" => compare_due(a, b, ascending)
+            .then_with(|| order_with_dir(b.priority.cmp(&a.priority), true))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+        "start" => compare_optional_date(
+            a.start_date.as_deref().and_then(parse_date),
+            b.start_date.as_deref().and_then(parse_date),
+            ascending,
+        )
+        .then_with(|| compare_due(a, b, true)),
+        "priority" => order_with_dir(a.priority.cmp(&b.priority), ascending)
+            .then_with(|| compare_due(a, b, true))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+        "title" => order_with_dir(
+            a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            ascending,
+        ),
+        "updated" | "completed" => order_with_dir(
+            a.updated_at.cmp(&b.updated_at).then_with(|| a.id.cmp(&b.id)),
+            ascending,
+        ),
+        "created" => order_with_dir(
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id)),
+            ascending,
+        ),
+        "list" => {
+            let name_a = list_names
+                .get(&a.list_id)
+                .map(|name| name.to_lowercase())
+                .unwrap_or_default();
+            let name_b = list_names
+                .get(&b.list_id)
+                .map(|name| name.to_lowercase())
+                .unwrap_or_default();
+            order_with_dir(name_a.cmp(&name_b), ascending)
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        }
+        "manual" => order_with_dir(
+            a.position
+                .cmp(&b.position)
+                .then_with(|| a.id.cmp(&b.id)),
+            ascending,
+        ),
+        _ => Ordering::Equal,
+    }
+}
+
+pub fn sort_tasks_by(
+    tasks: &mut [Task],
+    mode: &str,
+    ascending: bool,
+    list_names: &HashMap<i64, String>,
+) {
     tasks.sort_by(|a, b| {
-        match sort {
-            "priority" => b
-                .priority
-                .cmp(&a.priority)
-                .then_with(|| key_due(a).cmp(&key_due(b))),
-            "title" => a
-                .title
-                .to_lowercase()
-                .cmp(&b.title.to_lowercase()),
-            "created" => b.id.cmp(&a.id),
-            _ => key_due(a)
-                .cmp(&key_due(b))
-                .then_with(|| b.priority.cmp(&a.priority))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-        }
+        compare_tasks(a, b, mode, ascending, list_names)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
     });
 }
 
-pub fn bucket_for(task: &Task, today: NaiveDate, view: &View) -> (&'static str, u8) {
-    if task.completed || matches!(view, View::Completed) {
-        return ("Completed", 6);
-    }
-    match task.due_date.as_deref().and_then(parse_date) {
-        Some(due) if due < today => ("Overdue", 0),
-        Some(due) if due == today => ("Today", 1),
-        Some(due) if due == today + Duration::days(1) => ("Tomorrow", 2),
-        Some(due) if due <= today + Duration::days(7) => ("Upcoming", 3),
-        Some(_) => ("Later", 4),
-        None => ("No date", 5),
+pub fn group_bucket(
+    task: &Task,
+    group_mode: &str,
+    today: NaiveDate,
+    list_names: &HashMap<i64, String>,
+) -> (String, String) {
+    match group_mode {
+        "due" => match task.due_date.as_deref().and_then(parse_date) {
+            Some(due) if due < today => ("0".into(), "Overdue".into()),
+            Some(due) if due == today => ("1".into(), "Today".into()),
+            Some(due) if due == today + Duration::days(1) => ("2".into(), "Tomorrow".into()),
+            Some(due) if due <= today + Duration::days(7) => ("3".into(), "Upcoming".into()),
+            Some(_) => ("4".into(), "Later".into()),
+            None => ("5".into(), "No date".into()),
+        },
+        "start" => match task.start_date.as_deref().and_then(parse_date) {
+            Some(start) if start < today => ("0".into(), "Started".into()),
+            Some(start) if start == today => ("1".into(), "Today".into()),
+            Some(start) if start == today + Duration::days(1) => ("2".into(), "Tomorrow".into()),
+            Some(start) if start <= today + Duration::days(7) => ("3".into(), "Upcoming".into()),
+            Some(_) => ("4".into(), "Later".into()),
+            None => ("5".into(), "No start date".into()),
+        },
+        "priority" => {
+            let label = match task.priority.clamp(0, 3) {
+                3 => "High",
+                2 => "Medium",
+                1 => "Low",
+                _ => "None",
+            };
+            (format!("{:02}", task.priority.clamp(0, 3)), label.into())
+        }
+        "updated" | "created" => {
+            let raw = if group_mode == "updated" {
+                &task.updated_at
+            } else {
+                &task.created_at
+            };
+            let date_part: String = raw.chars().take(10).collect();
+            if let Some(date) = parse_date(&date_part) {
+                (date_part, human_date(date, today))
+            } else {
+                ("0000-00-00".into(), "Unknown".into())
+            }
+        }
+        "list" => {
+            let name = list_names
+                .get(&task.list_id)
+                .cloned()
+                .unwrap_or_else(|| "No list".into());
+            (name.to_lowercase(), name)
+        }
+        _ => (String::new(), String::new()),
     }
 }

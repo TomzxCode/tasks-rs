@@ -10,6 +10,11 @@ use crate::models::{
     CalDavAccount, CalDavAccountInput, CalDavAccountUpdateInput, EntityInput, Place, Tag, Task,
     TaskInput, TaskList,
 };
+use crate::view::{
+    default_completed_ascending, default_group_ascending, default_sort_ascending,
+    default_subtask_ascending, normalize_completed_sort, normalize_group_mode,
+    normalize_sort_mode, normalize_subtask_sort, SortSettings,
+};
 use crate::{db, AppState};
 
 pub struct ApiError {
@@ -77,6 +82,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/caldav/sync", post(sync_caldav))
         .route("/caldav/status", get(caldav_status))
         .route("/backup", get(backup_export))
+        .route("/sort-settings", get(get_sort_settings).put(update_sort_settings))
 }
 
 async fn create_task(
@@ -393,4 +399,115 @@ async fn clear_completed_tasks_handler(
         state.request_sync(list_id);
     }
     Ok(Json(json!({ "deleted": deleted })))
+}
+
+#[derive(Default, serde::Deserialize)]
+struct SortSettingsInput {
+    sort: Option<String>,
+    sort_asc: Option<bool>,
+    group: Option<String>,
+    group_asc: Option<bool>,
+    subtask_sort: Option<String>,
+    subtask_asc: Option<bool>,
+    completed_sort: Option<String>,
+    completed_asc: Option<bool>,
+    show_completed: Option<bool>,
+    show_completed_subtasks: Option<bool>,
+    completed_at_bottom: Option<bool>,
+    show_unstarted: Option<bool>,
+}
+
+async fn get_sort_settings(
+    State(state): State<AppState>,
+) -> Result<Json<SortSettings>, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    Ok(Json(SortSettings::load(&conn)?))
+}
+
+async fn update_sort_settings(
+    State(state): State<AppState>,
+    Json(input): Json<SortSettingsInput>,
+) -> Result<Json<SortSettings>, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    let mut settings = SortSettings::load(&conn)?;
+    if let Some(value) = input.sort {
+        settings.sort = normalize_sort_mode(&value).to_string();
+        if input.sort_asc.is_none() {
+            settings.sort_asc = default_sort_ascending(&settings.sort);
+        }
+    }
+    if let Some(value) = input.sort_asc {
+        settings.sort_asc = value;
+    }
+    if let Some(value) = input.group {
+        settings.group = normalize_group_mode(&value).to_string();
+        if input.group_asc.is_none() {
+            settings.group_asc = default_group_ascending(&settings.group);
+        }
+    }
+    if let Some(value) = input.group_asc {
+        settings.group_asc = value;
+    }
+    if let Some(value) = input.subtask_sort {
+        settings.subtask_sort = normalize_subtask_sort(&value).to_string();
+        if input.subtask_asc.is_none() {
+            settings.subtask_asc = default_subtask_ascending(&settings.subtask_sort);
+        }
+    }
+    if let Some(value) = input.subtask_asc {
+        settings.subtask_asc = value;
+    }
+    if let Some(value) = input.completed_sort {
+        settings.completed_sort = normalize_completed_sort(&value).to_string();
+        if input.completed_asc.is_none() {
+            settings.completed_asc = default_completed_ascending(&settings.completed_sort);
+        }
+    }
+    if let Some(value) = input.completed_asc {
+        settings.completed_asc = value;
+    }
+    if let Some(value) = input.show_completed {
+        settings.show_completed = value;
+    }
+    if let Some(value) = input.show_completed_subtasks {
+        settings.show_completed_subtasks = value;
+    }
+    if let Some(value) = input.completed_at_bottom {
+        settings.completed_at_bottom = value;
+    }
+    if let Some(value) = input.show_unstarted {
+        settings.show_unstarted = value;
+    }
+    let pairs = [
+        ("sort", settings.sort.clone()),
+        ("sort_asc", bool_setting(settings.sort_asc)),
+        ("group", settings.group.clone()),
+        ("group_asc", bool_setting(settings.group_asc)),
+        ("subtask_sort", settings.subtask_sort.clone()),
+        ("subtask_asc", bool_setting(settings.subtask_asc)),
+        ("completed_sort", settings.completed_sort.clone()),
+        ("completed_asc", bool_setting(settings.completed_asc)),
+        ("show_completed", bool_setting(settings.show_completed)),
+        ("show_completed_subtasks", bool_setting(settings.show_completed_subtasks)),
+        ("completed_at_bottom", bool_setting(settings.completed_at_bottom)),
+        ("show_unstarted", bool_setting(settings.show_unstarted)),
+    ];
+    for (key, value) in pairs {
+        db::set_setting(&conn, key, &value)?;
+    }
+    Ok(Json(SortSettings::load(&conn)?))
+}
+
+fn bool_setting(value: bool) -> String {
+    if value {
+        "1".into()
+    } else {
+        "0".into()
+    }
 }

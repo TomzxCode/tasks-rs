@@ -528,3 +528,175 @@ async fn recurring_tasks_show_repeat_icon_instead_of_checkbox() {
     assert!(editor.contains("id=\"editor-complete-icon\" aria-hidden=\"true\">repeat<"));
     assert!(editor.contains("id=\"editor-complete-label\">Mark completed<"));
 }
+
+fn position_of(haystack: &str, needle: &str) -> usize {
+    haystack
+        .find(needle)
+        .unwrap_or_else(|| panic!("missing {needle}"))
+}
+
+#[tokio::test]
+async fn sort_drawer_settings_control_order_grouping_and_visibility() {
+    let app = test_app();
+
+    let (status, body) = request(&app, Method::GET, "/api/sort-settings", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let defaults = parse(&body);
+    assert_eq!(defaults["sort"], "due");
+    assert_eq!(defaults["sort_asc"], true);
+    assert_eq!(defaults["group"], "due");
+    assert_eq!(defaults["group_asc"], true);
+    assert_eq!(defaults["subtask_sort"], "manual");
+    assert_eq!(defaults["show_completed"], false);
+    assert_eq!(defaults["show_completed_subtasks"], true);
+    assert_eq!(defaults["completed_at_bottom"], true);
+    assert_eq!(defaults["show_unstarted"], true);
+
+    // Changing the sort mode picks its natural default direction.
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        "/api/sort-settings",
+        Some(json!({ "sort": "priority", "group": "none" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let settings = parse(&body);
+    assert_eq!(settings["sort"], "priority");
+    assert_eq!(settings["sort_asc"], false);
+    assert_eq!(settings["group"], "none");
+
+    let (_, page) = request(&app, Method::GET, "/?view=list-1", None).await;
+    let pay = position_of(&page, "Pay electricity bill");
+    let plan = position_of(&page, "Plan weekend trip");
+    let dentist = position_of(&page, "Call dentist");
+    let groceries = position_of(&page, "Buy groceries");
+    assert!(pay < plan, "high priority first");
+    assert!(plan < dentist, "medium before low");
+    assert!(dentist < groceries, "low before none");
+
+    // Grouping by importance, descending puts High first.
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        "/api/sort-settings",
+        Some(json!({ "group": "priority", "group_asc": false, "sort": "title" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, page) = request(&app, Method::GET, "/?view=list-1", None).await;
+    let high = position_of(&page, "section-label\">High");
+    let medium = position_of(&page, "section-label\">Medium");
+    let low = position_of(&page, "section-label\">Low");
+    let none = position_of(&page, "section-label\">None");
+    assert!(high < medium && medium < low && low < none);
+
+    // Subtasks follow their own sort setting.
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        "/api/sort-settings",
+        Some(json!({
+            "group": "none",
+            "subtask_sort": "title",
+            "subtask_asc": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, page) = request(&app, Method::GET, "/?view=list-1", None).await;
+    let milk = position_of(&page, "Milk");
+    let flour = position_of(&page, "Flour");
+    let eggs = position_of(&page, "Eggs");
+    let apples = position_of(&page, "Apples");
+    assert!(milk < flour && flour < eggs && eggs < apples);
+
+    // Completed visibility, bottom section and hidden completed subtasks.
+    let (_, home) = request(&app, Method::GET, "/?view=list-3", None).await;
+    assert!(!home.contains("Water the plants"));
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        "/api/sort-settings",
+        Some(json!({
+            "show_completed": true,
+            "completed_at_bottom": true,
+            "sort": "title"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, home) = request(&app, Method::GET, "/?view=list-3", None).await;
+    let active = position_of(&home, "Clean out garage");
+    let completed_header = position_of(&home, "section-label\">Completed");
+    let completed_task = position_of(&home, "Water the plants");
+    assert!(active < completed_header && completed_header < completed_task);
+    assert!(home.contains("Sort tools"));
+
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        "/api/sort-settings",
+        Some(json!({ "show_completed_subtasks": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, home) = request(&app, Method::GET, "/?view=list-3", None).await;
+    assert!(!home.contains("Sort tools"));
+    assert!(home.contains("Donate old clothes"));
+
+    // Unstarted tasks can be hidden.
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        "/api/tasks",
+        Some(json!({
+            "list_id": 1,
+            "title": "Future start task",
+            "notes": "",
+            "due_date": null,
+            "due_time": null,
+            "start_date": "2030-01-01",
+            "priority": 0,
+            "completed": false,
+            "recurrence": null,
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        "/api/sort-settings",
+        Some(json!({ "show_unstarted": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, page) = request(&app, Method::GET, "/?view=list-1", None).await;
+    assert!(!page.contains("Future start task"));
+    let (status, _) = request(
+        &app,
+        Method::PUT,
+        "/api/sort-settings",
+        Some(json!({ "show_unstarted": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, page) = request(&app, Method::GET, "/?view=list-1", None).await;
+    assert!(page.contains("Future start task"));
+
+    // Drawer markup: main + picker panels on lists, fewer panels while searching.
+    assert!(page.contains("data-sort-panel=\"main\""));
+    assert!(page.contains("data-sort-panel=\"group\""));
+    assert!(page.contains("data-sort-panel=\"sort\""));
+    assert!(page.contains("data-sort-panel=\"subtask\""));
+    assert!(page.contains("data-sort-panel=\"completed\""));
+    assert!(page.contains("data-action=\"sort-toggle\""));
+    let (_, search) = request(&app, Method::GET, "/?view=search&q=tps", None).await;
+    assert!(search.contains("data-sort-panel=\"sort\""));
+    assert!(!search.contains("data-sort-panel=\"group\""));
+}
