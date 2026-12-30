@@ -59,8 +59,10 @@ with the sample data.
   tasks), due labels, notes preview with Show more, subtask counts, place
   chips and tag chips.
 - Editor pane for title, list, start date, due date, reminders, repeat rule,
-  tags, priority, description and editable subtasks. Subtask additions, edits,
-  completion toggles and removals preview in the main list immediately.
+  tags, priority, description and editable subtasks. Changes auto-save as they
+  are made and update the task list live; the back arrow still saves and closes.
+  Subtask additions, edits, completion toggles and removals preview in the main
+  list immediately.
 - Custom recurrence dialog modeled on the mobile app: repeat interval and
   frequency (minutes through years), weekday selection for weekly rules,
   monthly day/nth-weekday/last-day selection, and end conditions (never, on a

@@ -66,6 +66,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/tasks", post(create_task))
         .route("/tasks/clear-completed", post(clear_completed_tasks_handler))
         .route("/tasks/{id}", put(update_task).delete(delete_task_handler))
+        .route("/tasks/{id}/subtasks", get(get_task_subtasks))
         .route("/tasks/{id}/toggle", post(toggle_task))
         .route("/tasks/{id}/toggle-subtasks", post(toggle_subtasks))
         .route("/lists", post(create_list))
@@ -119,6 +120,22 @@ async fn update_task(
         }
         None => Err(ApiError::not_found("Task not found")),
     }
+}
+
+async fn get_task_subtasks(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Vec<Task>>, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    let tasks = db::all_tasks(&conn)?;
+    let subtasks: Vec<Task> = tasks
+        .into_iter()
+        .filter(|task| task.parent_id == Some(id))
+        .collect();
+    Ok(Json(subtasks))
 }
 
 async fn delete_task_handler(

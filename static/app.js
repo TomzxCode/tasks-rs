@@ -44,6 +44,12 @@
   let searchDebounce = null;
   let navSeq = 0;
   let bootstrapped = false;
+  let editorSaveTimer = null;
+  let editorSavePending = false;
+  let editorSaveChain = Promise.resolve();
+  let listRefreshTimer = null;
+  let listRefreshSeq = 0;
+  let subtaskTokenSeq = 0;
 
   function $(selector, root = document) {
     return root.querySelector(selector);
@@ -619,17 +625,25 @@
 
   async function navigate(url, mode = 'push', options = {}) {
     const seq = ++navSeq;
+    listRefreshSeq += 1;
+    if (listRefreshTimer) {
+      clearTimeout(listRefreshTimer);
+      listRefreshTimer = null;
+    }
     if (!options.skipSave) {
       const form = getForm();
       if (form) {
         try {
-          await saveEditor();
+          await flushEditorSave();
         } catch (error) {
           showSnackbar('Could not save task');
           console.error(error);
           return;
         }
       }
+    } else if (editorSaveTimer) {
+      clearTimeout(editorSaveTimer);
+      editorSaveTimer = null;
     }
 
     const oldApp = getApp();
@@ -857,6 +871,7 @@
       icon.textContent = completed ? 'check_circle' : recurring ? 'repeat' : 'radio_button_unchecked';
     }
     syncEditorSubtasksToMainView();
+    flushEditorSave().catch(() => {});
   }
 
   function removeSubtaskRow(button) {
@@ -867,6 +882,7 @@
     const list = $('#subtasks-list');
     if (card && list && list.children.length === 0) card.hidden = true;
     syncEditorSubtasksToMainView();
+    flushEditorSave().catch(() => {});
   }
 
   function mainRowIndent(row) {
@@ -1137,6 +1153,96 @@
     };
   }
 
+  function updateUrlForSavedTask(id) {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('task') === 'new') {
+      params.set('task', String(id));
+      history.replaceState({}, '', '/?' + params.toString());
+    }
+  }
+
+  function scheduleListRefresh(delay = 0) {
+    if (listRefreshTimer) clearTimeout(listRefreshTimer);
+    listRefreshTimer = setTimeout(() => {
+      listRefreshTimer = null;
+      refreshListPane();
+    }, delay);
+  }
+
+  async function refreshListPane() {
+    if (!getForm()) return;
+    const seq = ++listRefreshSeq;
+    const url = window.location.pathname + window.location.search;
+    try {
+      const response = await fetch(url, { headers: { 'X-Requested-With': 'fetch' } });
+      if (!response.ok) return;
+      const html = await response.text();
+      if (seq !== listRefreshSeq) return;
+      if (window.location.pathname + window.location.search !== url) return;
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const newApp = doc.getElementById('app');
+      if (!newApp) return;
+
+      const oldList = $('.list-pane');
+      const newList = newApp.querySelector('.list-pane');
+      if (oldList && newList) {
+        const oldScroll = $('#list-scroll');
+        const scrollTop = oldScroll ? oldScroll.scrollTop : 0;
+        oldList.replaceWith(document.importNode(newList, true));
+        const newScroll = $('#list-scroll');
+        if (newScroll) newScroll.scrollTop = scrollTop;
+      }
+
+      const oldSidebar = $('#sidebar');
+      const newSidebar = newApp.querySelector('#sidebar');
+      if (oldSidebar && newSidebar) {
+        const oldDrawerScroll = $('#drawer-scroll');
+        const drawerTop = oldDrawerScroll ? oldDrawerScroll.scrollTop : 0;
+        oldSidebar.replaceWith(document.importNode(newSidebar, true));
+        const newDrawerScroll = $('#drawer-scroll');
+        if (newDrawerScroll) newDrawerScroll.scrollTop = drawerTop;
+        applyDrawerGroupState();
+        applyNavigationVisibility();
+      }
+
+      const newData = newApp.querySelector('#app-data');
+      if (newData) {
+        try {
+          const parsed = JSON.parse(newData.textContent || '{}');
+          if (typeof parsed.revision === 'number') state.revision = parsed.revision;
+          if (parsed.today) state.today = parsed.today;
+        } catch (error) {}
+      }
+
+      applySectionState();
+      applyTimeFormat();
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
+  async function syncEditorSubtaskIds(taskId, tokens) {
+    if (!tokens || tokens.length === 0) return;
+    try {
+      const response = await fetch(`/api/tasks/${taskId}/subtasks`);
+      if (!response.ok) return;
+      const subtasks = await response.json();
+      if (!Array.isArray(subtasks)) return;
+      const rows = $all('#subtasks-list .subtask-row');
+      for (const subtask of subtasks) {
+        const index = Number(subtask.position);
+        const token = tokens[index];
+        if (!token) continue;
+        const row = rows.find((candidate) => candidate.dataset.saveToken === token);
+        if (row) row.dataset.id = String(subtask.id);
+      }
+    } catch (error) {
+      console.error(error);
+    } finally {
+      $all('#subtasks-list .subtask-row').forEach((row) => delete row.dataset.saveToken);
+    }
+  }
+
   async function saveEditor() {
     const form = getForm();
     if (!form) return null;
@@ -1146,6 +1252,16 @@
     if (isNew && !payload.title.trim() && !payload.notes.trim() && payload.subtasks.length === 0) {
       return { task: null, id: null };
     }
+    const subtaskRows = $all('#subtasks-list .subtask-row').filter((row) => {
+      const input = row.querySelector('.subtask-input');
+      const title = input ? input.value : '';
+      return row.dataset.id || title.trim() !== '';
+    });
+    const subtaskTokens = subtaskRows.map((row) => {
+      const token = `s${++subtaskTokenSeq}`;
+      row.dataset.saveToken = token;
+      return token;
+    });
     const url = isNew ? '/api/tasks' : `/api/tasks/${form.dataset.id}`;
     const response = await fetch(url, {
       method: isNew ? 'POST' : 'PUT',
@@ -1156,12 +1272,60 @@
       throw new Error(await response.text());
     }
     const task = await response.json();
+    if (isNew) {
+      form.dataset.new = 'false';
+      form.dataset.id = String(task.id);
+      updateUrlForSavedTask(task.id);
+    }
+    if (payload.subtasks.some((subtask) => subtask.id == null)) {
+      await syncEditorSubtaskIds(task.id, subtaskTokens);
+    } else {
+      subtaskRows.forEach((row) => delete row.dataset.saveToken);
+    }
     return { task, id: task.id };
+  }
+
+  function requestEditorSave() {
+    const form = getForm();
+    if (!form) return Promise.resolve(null);
+    editorSavePending = true;
+    const run = editorSaveChain.then(async () => {
+      if (!editorSavePending) return null;
+      editorSavePending = false;
+      const result = await saveEditor();
+      if (result && result.task) {
+        form.dataset.currentCompleted = result.task.completed ? 'true' : 'false';
+        scheduleListRefresh(0);
+      }
+      return result;
+    });
+    editorSaveChain = run.catch((error) => {
+      showSnackbar('Could not save task');
+      console.error(error);
+    });
+    return run;
+  }
+
+  function scheduleEditorSave(delay = 350) {
+    if (!getForm()) return;
+    if (editorSaveTimer) clearTimeout(editorSaveTimer);
+    editorSaveTimer = setTimeout(() => {
+      editorSaveTimer = null;
+      requestEditorSave().catch(() => {});
+    }, delay);
+  }
+
+  function flushEditorSave() {
+    if (editorSaveTimer) {
+      clearTimeout(editorSaveTimer);
+      editorSaveTimer = null;
+    }
+    return requestEditorSave();
   }
 
   async function saveAndClose() {
     try {
-      await saveEditor();
+      await flushEditorSave();
       navigate(closeEditorUrl(), 'push', { skipSave: true });
     } catch (error) {
       showSnackbar('Could not save task');
@@ -1179,7 +1343,7 @@
     hidden.value = next ? 'true' : 'false';
     let savedId = null;
     try {
-      const result = await saveEditor();
+      const result = await flushEditorSave();
       if (result && result.id) savedId = result.id;
     } catch (error) {
       hidden.value = current ? 'true' : 'false';
@@ -1747,6 +1911,7 @@
       setReminders(reminders);
     }
     closeModal();
+    flushEditorSave().catch(() => {});
   }
 
   function parseTimeParts(time) {
@@ -1945,6 +2110,7 @@
     const glyph = $('#editor-list-icon-glyph');
     if (glyph) glyph.textContent = list.icon;
     closeModal();
+    flushEditorSave().catch(() => {});
   }
 
   function renderTagPicker() {
@@ -2236,6 +2402,7 @@
     setEditorValue('#editor-recurrence', value || '');
     refreshEditorRecurrenceDisplay();
     closeModal();
+    flushEditorSave().catch(() => {});
   }
 
   function recurrenceDueInfo(dueDate) {
@@ -2390,6 +2557,7 @@
       : 1;
     setRecurrenceValue(serializeRecurrence(recurrenceState));
     closeModal();
+    flushEditorSave().catch(() => {});
   }
 
   function setRecurrenceValue(value) {
@@ -2413,6 +2581,7 @@
       button.classList.toggle('selected', selected);
       button.setAttribute('aria-pressed', selected ? 'true' : 'false');
     });
+    flushEditorSave().catch(() => {});
   }
 
   /* ---------- Entity modal ---------- */
@@ -2514,7 +2683,7 @@
     const form = getForm();
     if (form) {
       try {
-        await saveEditor();
+        await flushEditorSave();
       } catch (error) {
         buttons.forEach((button) => button.classList.remove('spinning'));
         showSnackbar('Could not save task');
@@ -3073,12 +3242,14 @@
         setTagIds([...ids]);
         renderEditorTags();
         element.classList.toggle('selected', ids.has(id));
+        flushEditorSave().catch(() => {});
         return true;
       }
       case 'remove-tag': {
         const id = Number(element.dataset.id);
         setTagIds(getTagIds().filter((value) => value !== id));
         renderEditorTags();
+        flushEditorSave().catch(() => {});
         return true;
       }
       case 'open-date-picker':
@@ -3170,6 +3341,7 @@
         const reminders = getReminders();
         reminders.splice(Number(element.dataset.index), 1);
         setReminders(reminders);
+        flushEditorSave().catch(() => {});
         return true;
       }
       case 'open-recurrence':
@@ -3365,6 +3537,7 @@
     if (!target) return;
     if (target.id === 'editor-title' || target.id === 'editor-notes') {
       autosize(target);
+      scheduleEditorSave();
     } else if (target.id === 'search-input') {
       scheduleSearch(target.value);
     } else if (target.id === 'drawer-search-input') {
@@ -3373,6 +3546,7 @@
       renderListPicker(target.value);
     } else if (target.matches && target.matches('#subtasks-list .subtask-input')) {
       syncEditorSubtasksToMainView();
+      scheduleEditorSave();
     } else if (target.id === 'recurrence-interval' && recurrenceState) {
       const parsed = parseInt(target.value || '1', 10);
       recurrenceState.interval = Number.isFinite(parsed) ? Math.max(1, Math.min(999, parsed)) : 1;
@@ -3389,6 +3563,14 @@
   document.addEventListener('change', (event) => {
     const target = event.target;
     if (!target || !target.matches) return;
+    if (
+      target.id === 'editor-title'
+      || target.id === 'editor-notes'
+      || target.matches('#subtasks-list .subtask-input')
+    ) {
+      flushEditorSave().catch(() => {});
+      return;
+    }
     if (target.id === 'date-modal-date') {
       if (target.value) {
         setDatePickerDay(target.value);

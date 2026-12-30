@@ -101,6 +101,21 @@ async fn task_crud_round_trip() {
     assert_eq!(created["tags"], json!([1, 3]));
     assert_eq!(created["reminders"], json!(["2030-01-02T09:30"]));
 
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        &format!("/api/tasks/{id}/subtasks"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let subtasks = parse(&body);
+    assert_eq!(subtasks.as_array().map(Vec::len), Some(2));
+    assert_eq!(subtasks[0]["title"], "First subtask");
+    assert_eq!(subtasks[0]["position"], 0);
+    assert_eq!(subtasks[1]["title"], "Second subtask");
+    assert_eq!(subtasks[1]["completed"], true);
+
     let (status, page) = request(
         &app,
         Method::GET,
