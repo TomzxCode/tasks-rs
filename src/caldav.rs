@@ -1456,6 +1456,19 @@ pub async fn connect_account(
     }
     let password = input.password.unwrap_or_default();
     let allow_insecure = input.allow_insecure.unwrap_or(false);
+    let sync_interval_secs = match input.sync_interval_secs {
+        Some(value) if value <= 2_592_000 => value,
+        Some(_) => {
+            return Err(CalDavError::BadRequest(
+                "Pull refresh interval must be 0 (manual) or at most 2592000 seconds".into(),
+            ))
+        }
+        None => std::env::var("CALDAV_SYNC_INTERVAL_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| *value <= 2_592_000)
+            .unwrap_or(30),
+    };
     let name = input
         .name
         .map(|value| value.trim().to_string())
@@ -1472,6 +1485,7 @@ pub async fn connect_account(
             server_url: server_url.clone(),
             username: username.clone(),
             allow_insecure,
+            sync_interval_secs: 30,
         },
         password: password.clone(),
     };
@@ -1492,6 +1506,7 @@ pub async fn connect_account(
             &username,
             &password,
             allow_insecure,
+            sync_interval_secs,
         )
         .map_err(|error| CalDavError::Internal(error.to_string()))?;
         let mut lists = Vec::new();

@@ -1,11 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use crate::caldav;
+use crate::db;
 use crate::AppState;
 
 pub struct SyncCoordinator {
@@ -95,16 +96,74 @@ pub fn status(state: &AppState) -> SyncStatusResponse {
     }
 }
 
-/// Starts the background worker that debounces local changes and pulls remote
-/// changes on a fixed interval. Calling it more than once is a no-op.
-pub fn start_worker(state: &AppState, interval: Duration, debounce: Duration) {
+fn lists_due_for_pull(
+    state: &AppState,
+    last_pull: &mut HashMap<i64, Instant>,
+    initial: bool,
+) -> Vec<i64> {
+    let Ok(conn) = state.db.lock() else {
+        return Vec::new();
+    };
+    let accounts = db::all_accounts(&conn).unwrap_or_default();
+    let lists = db::all_lists(&conn).unwrap_or_default();
+    drop(conn);
+    let now = Instant::now();
+    let mut active_ids = HashSet::new();
+    let mut due = Vec::new();
+    for account in &accounts {
+        active_ids.insert(account.id);
+        let interval = account.sync_interval_secs;
+        match last_pull.get(&account.id).copied() {
+            None => {
+                if initial && interval > 0 {
+                    due.extend(
+                        lists
+                            .iter()
+                            .filter(|list| {
+                                list.caldav_account_id == Some(account.id)
+                                    && list.caldav_url.is_some()
+                            })
+                            .map(|list| list.id),
+                    );
+                }
+                last_pull.insert(account.id, now);
+            }
+            Some(previous) => {
+                if interval > 0 && previous.elapsed() >= Duration::from_secs(interval) {
+                    due.extend(
+                        lists
+                            .iter()
+                            .filter(|list| {
+                                list.caldav_account_id == Some(account.id)
+                                    && list.caldav_url.is_some()
+                            })
+                            .map(|list| list.id),
+                    );
+                    last_pull.insert(account.id, now);
+                }
+            }
+        }
+    }
+    last_pull.retain(|account_id, _| active_ids.contains(account_id));
+    due.sort_unstable();
+    due.dedup();
+    due
+}
+
+/// Starts the background worker that debounces local changes and pulls each
+/// account on its own configured interval. Calling it more than once is a no-op.
+pub fn start_worker(state: &AppState, tick: Duration, debounce: Duration) {
     if !state.sync_coord.mark_started() {
         return;
     }
     let state = state.clone();
     tokio::spawn(async move {
-        let _ = caldav::sync_all_lists(&state).await;
-        let mut ticker = tokio::time::interval(interval);
+        let mut last_pull: HashMap<i64, Instant> = HashMap::new();
+        let initial_due = lists_due_for_pull(&state, &mut last_pull, true);
+        if !initial_due.is_empty() {
+            let _ = caldav::sync_lists(&state, &initial_due).await;
+        }
+        let mut ticker = tokio::time::interval(tick);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ticker.tick().await;
         loop {
@@ -118,7 +177,10 @@ pub fn start_worker(state: &AppState, interval: Duration, debounce: Duration) {
                 }
                 _ = ticker.tick() => {
                     let _ = state.sync_coord.take_pending();
-                    let _ = caldav::sync_all_lists(&state).await;
+                    let due = lists_due_for_pull(&state, &mut last_pull, false);
+                    if !due.is_empty() {
+                        let _ = caldav::sync_lists(&state, &due).await;
+                    }
                 }
             }
         }

@@ -1,12 +1,15 @@
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde_json::json;
 
 use crate::caldav::{self, ConnectedAccount, SyncStats};
-use crate::models::{CalDavAccountInput, EntityInput, Place, Tag, Task, TaskInput, TaskList};
+use crate::models::{
+    CalDavAccount, CalDavAccountInput, CalDavAccountUpdateInput, EntityInput, Place, Tag, Task,
+    TaskInput, TaskList,
+};
 use crate::{db, AppState};
 
 pub struct ApiError {
@@ -66,7 +69,10 @@ pub fn api_router() -> Router<AppState> {
         .route("/places", post(create_place))
         .route("/places/{id}", put(update_place).delete(delete_place_handler))
         .route("/caldav/accounts", post(connect_caldav_account))
-        .route("/caldav/accounts/{id}", delete(delete_caldav_account_handler))
+        .route(
+            "/caldav/accounts/{id}",
+            put(update_caldav_account).delete(delete_caldav_account_handler),
+        )
         .route("/caldav/sync", post(sync_caldav))
         .route("/caldav/status", get(caldav_status))
 }
@@ -327,4 +333,27 @@ async fn sync_caldav(State(state): State<AppState>) -> Json<SyncStats> {
 
 async fn caldav_status(State(state): State<AppState>) -> Json<crate::sync::SyncStatusResponse> {
     Json(crate::sync::status(&state))
+}
+
+async fn update_caldav_account(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<CalDavAccountUpdateInput>,
+) -> Result<Json<CalDavAccount>, ApiError> {
+    let Some(interval) = input.sync_interval_secs else {
+        return Err(ApiError::bad_request("sync_interval_secs is required"));
+    };
+    if interval > 2_592_000 {
+        return Err(ApiError::bad_request(
+            "Pull refresh interval must be 0 (manual) or at most 2592000 seconds",
+        ));
+    }
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    match db::update_account_interval(&conn, id, interval)? {
+        Some(account) => Ok(Json(account)),
+        None => Err(ApiError::not_found("CalDAV account not found")),
+    }
 }

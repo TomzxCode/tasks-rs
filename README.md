@@ -33,7 +33,8 @@ Environment variables:
 
 - `PORT` sets the listening port (default `3000`).
 - `TASKS_DB` sets the SQLite file path (default `tasks.db`).
-- `CALDAV_SYNC_INTERVAL_SECS` sets the periodic pull interval (default `30`).
+- `CALDAV_SYNC_INTERVAL_SECS` sets the default pull refresh interval for new
+  CalDAV accounts (default `30`).
 - `CALDAV_AUTO_SYNC_DEBOUNCE_MS` sets the delay before pushing local changes
   (default `400`).
 
@@ -81,9 +82,15 @@ for each one. Sync runs automatically in a background worker:
 - Local creates, edits, completions and deletions mark the task as changed and
   queue the affected list. After a short debounce (400 ms by default), the
   worker pushes the change without blocking the request.
-- The worker pulls every CalDAV list at startup and every 30 seconds. Open
-  pages check `/api/caldav/status` every 5 seconds and refresh the visible list
-  when a pull changes local data and the user is not editing or in a dialog.
+- Each account has its own pull refresh interval, set in the Add CalDAV account
+  dialog or changed later from the account row in Settings > Look and feel >
+  Synchronization. Options range from Manual only to 1 day, with 30 seconds as
+  the default for new accounts.
+- The worker pulls each account when its interval elapses, starting with
+  accounts that have a non-manual interval. Manual-only accounts still receive
+  push on local changes and run on the manual Sync button. Open pages check
+  `/api/caldav/status` every 5 seconds and refresh the visible list when a pull
+  changes local data and the user is not editing or in a dialog.
 - Deletions are queued as tombstones until the remote delete succeeds.
 - Pulls remote VTODOs and maps title, description, dates, priority, status,
   repeat rule, categories (as tags), location (as places) and parent links

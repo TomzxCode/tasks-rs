@@ -19,6 +19,7 @@ pub struct CalDavAccount {
     pub server_url: String,
     pub username: String,
     pub allow_insecure: bool,
+    pub sync_interval_secs: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -39,6 +40,14 @@ pub struct CalDavAccountInput {
     pub password: Option<String>,
     #[serde(default)]
     pub allow_insecure: Option<bool>,
+    #[serde(default)]
+    pub sync_interval_secs: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
+pub struct CalDavAccountUpdateInput {
+    #[serde(default)]
+    pub sync_interval_secs: Option<u64>,
 }
 
 /// A VTODO parsed from a CalDAV resource together with its resource metadata.

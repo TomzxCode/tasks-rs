@@ -1941,3 +1941,37 @@ a {
 .spinning .material-symbols-outlined {
   animation: spin 1s linear infinite;
 }
+
+.account-interval {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--on-surface-variant);
+}
+
+.interval-select {
+  width: auto;
+  min-width: 0;
+  border: 1px solid var(--outline-variant);
+  border-radius: 8px;
+  background: var(--surface-container-lowest);
+  color: var(--on-surface);
+  font-size: 12px;
+  line-height: 18px;
+  padding: 3px 6px;
+  outline: none;
+}
+
+.interval-select:focus {
+  border-color: var(--primary);
+}
+
+.text-input.interval-select {
+  width: 100%;
+  font-size: 15px;
+  line-height: 22px;
+  padding: 10px 12px;
+}

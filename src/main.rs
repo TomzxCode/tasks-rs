@@ -10,11 +10,6 @@ async fn main() {
         .and_then(|value| value.parse().ok())
         .unwrap_or(3000);
 
-    let sync_interval = std::env::var("CALDAV_SYNC_INTERVAL_SECS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(30);
     let sync_debounce = std::env::var("CALDAV_AUTO_SYNC_DEBOUNCE_MS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
@@ -24,7 +19,7 @@ async fn main() {
     let state = AppState::new(conn);
     sync::start_worker(
         &state,
-        Duration::from_secs(sync_interval),
+        Duration::from_secs(1),
         Duration::from_millis(sync_debounce),
     );
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))

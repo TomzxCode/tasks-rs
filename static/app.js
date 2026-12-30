@@ -1133,6 +1133,8 @@
     });
     const insecure = $('#caldav-insecure');
     if (insecure) insecure.checked = false;
+    const interval = $('#caldav-interval');
+    if (interval) interval.value = '30';
     const error = $('#caldav-error');
     if (error) {
       error.hidden = true;
@@ -1154,6 +1156,7 @@
     const username = ($('#caldav-username')?.value || '').trim();
     const password = $('#caldav-password')?.value || '';
     const allowInsecure = Boolean($('#caldav-insecure')?.checked);
+    const syncInterval = Number($('#caldav-interval')?.value || '30');
     const error = $('#caldav-error');
     if (error) error.hidden = true;
     if (!serverUrl) {
@@ -1179,6 +1182,7 @@
           username,
           password,
           allow_insecure: allowInsecure,
+          sync_interval_secs: syncInterval,
         }),
       });
       if (!response.ok) {
@@ -1205,6 +1209,50 @@
     } catch (error) {
       showCaldavError('Could not connect to the CalDAV server.');
       console.error(error);
+    }
+  }
+
+  function intervalLabel(seconds) {
+    const options = {
+      0: 'manual only',
+      15: '15 seconds',
+      30: '30 seconds',
+      60: '1 minute',
+      300: '5 minutes',
+      900: '15 minutes',
+      3600: '1 hour',
+      21600: '6 hours',
+      86400: '1 day',
+    };
+    return options[seconds] || `${seconds} seconds`;
+  }
+
+  async function updateAccountInterval(select) {
+    const id = Number(select.dataset.id);
+    const seconds = Number(select.value);
+    const account = (state.accounts || []).find((item) => item.id === id);
+    const previous = account ? account.sync_interval_secs : null;
+    select.disabled = true;
+    try {
+      const response = await fetch(`/api/caldav/accounts/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sync_interval_secs: seconds }),
+      });
+      if (!response.ok) throw new Error('update failed');
+      const updated = await response.json();
+      if (account) account.sync_interval_secs = updated.sync_interval_secs;
+      showSnackbar(
+        seconds === 0
+          ? 'Periodic pull disabled for this account'
+          : `Pull refresh set to ${intervalLabel(seconds)}`,
+      );
+    } catch (error) {
+      if (previous !== null) select.value = String(previous);
+      showSnackbar('Could not update pull refresh interval');
+      console.error(error);
+    } finally {
+      select.disabled = false;
     }
   }
 
@@ -1664,6 +1712,13 @@
       filterDrawer(target.value);
     } else if (target.id === 'list-picker-search') {
       renderListPicker(target.value);
+    }
+  });
+
+  document.addEventListener('change', (event) => {
+    const target = event.target;
+    if (target && target.matches && target.matches('[data-account-interval]')) {
+      updateAccountInterval(target);
     }
   });
 

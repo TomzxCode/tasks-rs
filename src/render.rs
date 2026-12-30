@@ -102,6 +102,18 @@ const ENTITY_ICONS: &[&str] = &[
     "call",
 ];
 
+const INTERVAL_OPTIONS: &[(u64, &str)] = &[
+    (0, "Manual only"),
+    (15, "15 seconds"),
+    (30, "30 seconds"),
+    (60, "1 minute"),
+    (300, "5 minutes"),
+    (900, "15 minutes"),
+    (3600, "1 hour"),
+    (21600, "6 hours"),
+    (86400, "1 day"),
+];
+
 pub fn sym(name: &str, filled: bool) -> Markup {
     let class = if filled {
         "material-symbols-outlined filled"
@@ -1206,6 +1218,17 @@ fn render_modals(data: &PageData) -> Markup {
                                 div class="account-info" {
                                     div class="account-name" { (account.name) }
                                     div class="account-url" { (account.server_url) }
+                                    label class="account-interval" {
+                                        span { "Pull" }
+                                        select class="interval-select" data-account-interval data-id=(account.id) aria-label="Pull refresh interval" {
+                                            @for (value, label) in INTERVAL_OPTIONS {
+                                                option value=(value) selected[account.sync_interval_secs == *value] { (label) }
+                                            }
+                                            @if !INTERVAL_OPTIONS.iter().any(|(value, _)| *value == account.sync_interval_secs) {
+                                                option value=(account.sync_interval_secs) selected { (format!("{} seconds", account.sync_interval_secs)) }
+                                            }
+                                        }
+                                    }
                                 }
                                 button type="button" class="icon-btn icon-btn-sm" data-action="sync-all" title="Sync now" aria-label="Sync now" {
                                     (sym("sync", false))
@@ -1247,6 +1270,13 @@ fn render_modals(data: &PageData) -> Markup {
                     input type="text" id="caldav-username" class="text-input" autocomplete="username" spellcheck="false";
                     label class="field-label" for="caldav-password" { "Password" }
                     input type="password" id="caldav-password" class="text-input" autocomplete="current-password";
+                    label class="field-label" for="caldav-interval" { "Pull refresh" }
+                    select id="caldav-interval" class="text-input interval-select" {
+                        @for (value, label) in INTERVAL_OPTIONS {
+                            option value=(value) selected[*value == 30] { (label) }
+                        }
+                    }
+                    div class="field-hint" { "How often remote changes are pulled for this account." }
                     label class="checkbox-row" {
                         input type="checkbox" id="caldav-insecure";
                         span { "Allow self-signed certificates" }

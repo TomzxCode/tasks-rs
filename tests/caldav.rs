@@ -576,6 +576,8 @@ async fn caldav_settings_modal_lists_accounts_after_connect() {
     assert!(page.contains("Add CalDAV account"));
     assert!(page.contains("sync-all"));
     assert!(page.contains("modal-caldav"));
+    assert!(page.contains("data-account-interval"));
+    assert!(page.contains("Manual only"));
 }
 
 fn linked_ics(uid: &str, title: &str, parent_uid: Option<&str>) -> String {
@@ -938,7 +940,8 @@ async fn caldav_auto_sync_pushes_changes_and_periodic_pull_imports_remote() {
         Some(json!({
             "server_url": server_url,
             "username": "alice",
-            "password": "secret"
+            "password": "secret",
+            "sync_interval_secs": 1
         })),
     )
     .await;
@@ -948,7 +951,7 @@ async fn caldav_auto_sync_pushes_changes_and_periodic_pull_imports_remote() {
 
     tasks_rs::sync::start_worker(
         &state,
-        std::time::Duration::from_millis(150),
+        std::time::Duration::from_millis(50),
         std::time::Duration::from_millis(40),
     );
 
@@ -1102,4 +1105,127 @@ async fn caldav_auto_sync_pushes_changes_and_periodic_pull_imports_remote() {
     assert!(status_json["revision"].as_u64().unwrap() >= revision_before + 1);
     assert_eq!(status_json["syncing"], false);
     assert!(status_json["last_sync_at"].is_string());
+}
+
+#[tokio::test]
+async fn caldav_pull_interval_is_configurable_per_account() {
+    let mock = MockState::new();
+    let server_url = spawn_mock(mock.clone()).await;
+    let state = AppState::in_memory().expect("app state");
+    let router = app(state.clone());
+
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/api/caldav/accounts",
+        Some(json!({
+            "name": "Fast",
+            "server_url": server_url,
+            "username": "alice",
+            "password": "secret",
+            "sync_interval_secs": 1
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let fast = parse(&body);
+    assert_eq!(fast["account"]["sync_interval_secs"], 1);
+    let fast_list_id = fast["lists"][0]["id"].as_i64().unwrap();
+
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/api/caldav/accounts",
+        Some(json!({
+            "name": "Manual",
+            "server_url": server_url,
+            "username": "alice",
+            "password": "secret",
+            "sync_interval_secs": 0
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let manual = parse(&body);
+    assert_eq!(manual["account"]["sync_interval_secs"], 0);
+    let manual_account_id = manual["account"]["id"].as_i64().unwrap();
+    let manual_list_id = manual["lists"][0]["id"].as_i64().unwrap();
+
+    tasks_rs::sync::start_worker(
+        &state,
+        std::time::Duration::from_millis(50),
+        std::time::Duration::from_millis(30),
+    );
+    mock.add_item(
+        "per-account.ics",
+        &remote_ics("per-account", "Per account task"),
+        "\"etag-pa\"",
+    );
+
+    // The account with a one second interval pulls the task.
+    assert!(
+        wait_until(
+            || {
+                let conn = state.db.lock().unwrap();
+                db::tasks_for_list_including_deleted(&conn, fast_list_id)
+                    .unwrap()
+                    .iter()
+                    .any(|task| task.title == "Per account task")
+            },
+            std::time::Duration::from_secs(3),
+        )
+        .await,
+        "fast account did not pull the remote task"
+    );
+
+    // The manual account does not pull on its own.
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(db::tasks_for_list_including_deleted(&conn, manual_list_id)
+            .unwrap()
+            .is_empty());
+    }
+
+    // Switching the manual account to a one second interval starts pulling it.
+    let (status, body) = send(
+        &router,
+        Method::PUT,
+        &format!("/api/caldav/accounts/{manual_account_id}"),
+        Some(json!({ "sync_interval_secs": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(parse(&body)["sync_interval_secs"], 1);
+    assert!(
+        wait_until(
+            || {
+                let conn = state.db.lock().unwrap();
+                db::tasks_for_list_including_deleted(&conn, manual_list_id)
+                    .unwrap()
+                    .iter()
+                    .any(|task| task.title == "Per account task")
+            },
+            std::time::Duration::from_secs(3),
+        )
+        .await,
+        "updated account interval did not trigger a pull"
+    );
+
+    let (status, body) = send(
+        &router,
+        Method::PUT,
+        &format!("/api/caldav/accounts/{manual_account_id}"),
+        Some(json!({ "sync_interval_secs": 3_000_000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, body) = send(
+        &router,
+        Method::PUT,
+        "/api/caldav/accounts/99999",
+        Some(json!({ "sync_interval_secs": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }

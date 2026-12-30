@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS caldav_accounts (
     username TEXT NOT NULL,
     password TEXT NOT NULL,
     allow_insecure INTEGER NOT NULL DEFAULT 0,
+    sync_interval_secs INTEGER NOT NULL DEFAULT 30,
     created_at TEXT NOT NULL DEFAULT ''
 );
 
@@ -109,6 +110,7 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str)
 }
 
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    ensure_column(conn, "caldav_accounts", "sync_interval_secs", "INTEGER NOT NULL DEFAULT 30")?;
     ensure_column(conn, "lists", "caldav_account_id", "INTEGER REFERENCES caldav_accounts(id) ON DELETE CASCADE")?;
     ensure_column(conn, "lists", "caldav_url", "TEXT")?;
     ensure_column(conn, "lists", "caldav_last_error", "TEXT")?;
@@ -1070,6 +1072,7 @@ fn row_to_account(row: &Row<'_>) -> rusqlite::Result<CalDavAccount> {
         server_url: row.get("server_url")?,
         username: row.get("username")?,
         allow_insecure: row.get::<_, i64>("allow_insecure")? != 0,
+        sync_interval_secs: row.get::<_, i64>("sync_interval_secs")?.max(0) as u64,
     })
 }
 
@@ -1085,7 +1088,7 @@ pub fn get_account_secret(
 ) -> rusqlite::Result<Option<CalDavAccountSecret>> {
     let row = conn
         .query_row(
-            "SELECT id, name, server_url, username, allow_insecure, password FROM caldav_accounts WHERE id = ?1",
+            "SELECT id, name, server_url, username, allow_insecure, sync_interval_secs, password FROM caldav_accounts WHERE id = ?1",
             [id],
             |row| {
                 Ok(CalDavAccountSecret {
@@ -1095,8 +1098,9 @@ pub fn get_account_secret(
                         server_url: row.get(2)?,
                         username: row.get(3)?,
                         allow_insecure: row.get::<_, i64>(4)? != 0,
+                        sync_interval_secs: row.get::<_, i64>(5)?.max(0) as u64,
                     },
-                    password: row.get(5)?,
+                    password: row.get(6)?,
                 })
             },
         )
@@ -1111,17 +1115,19 @@ pub fn create_account(
     username: &str,
     password: &str,
     allow_insecure: bool,
+    sync_interval_secs: u64,
 ) -> rusqlite::Result<CalDavAccount> {
     let now = now_string();
     conn.execute(
-        "INSERT INTO caldav_accounts (name, server_url, username, password, allow_insecure, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO caldav_accounts (name, server_url, username, password, allow_insecure, sync_interval_secs, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             name,
             server_url,
             username,
             password,
             if allow_insecure { 1 } else { 0 },
+            sync_interval_secs as i64,
             now
         ],
     )?;
@@ -1131,7 +1137,32 @@ pub fn create_account(
         server_url: server_url.to_string(),
         username: username.to_string(),
         allow_insecure,
+        sync_interval_secs,
     })
+}
+
+pub fn get_account(conn: &Connection, id: i64) -> rusqlite::Result<Option<CalDavAccount>> {
+    conn.query_row(
+        "SELECT * FROM caldav_accounts WHERE id = ?1",
+        [id],
+        row_to_account,
+    )
+    .optional()
+}
+
+pub fn update_account_interval(
+    conn: &Connection,
+    id: i64,
+    sync_interval_secs: u64,
+) -> rusqlite::Result<Option<CalDavAccount>> {
+    let changed = conn.execute(
+        "UPDATE caldav_accounts SET sync_interval_secs = ?1 WHERE id = ?2",
+        params![sync_interval_secs as i64, id],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    get_account(conn, id)
 }
 
 pub fn delete_account(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
