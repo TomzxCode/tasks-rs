@@ -164,3 +164,12 @@ This is a local single user app. CalDAV is the only sync backend. Reminders and
 repeat rules are stored, synced when present and displayed, but the browser
 app does not schedule notifications or create next occurrences for recurring
 tasks. Notes are shown as plain text.
+
+## License
+
+This project is licensed under the GNU General Public License v3.0. See
+[`LICENSE`](LICENSE).
+
+It is a derivative work of [Tasks.org](https://github.com/tasks/tasks), which is
+also licensed under GPL-3.0. Bundled font licenses are listed in
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
