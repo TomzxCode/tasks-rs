@@ -232,6 +232,13 @@ pub fn start_display(date: Option<&str>, today: NaiveDate) -> String {
     human_date(date, today)
 }
 
+pub fn is_recurring(task: &Task) -> bool {
+    task.recurrence
+        .as_deref()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+}
+
 pub fn recurrence_display(recurrence: Option<&str>) -> String {
     match recurrence {
         Some("daily") => "Daily".into(),

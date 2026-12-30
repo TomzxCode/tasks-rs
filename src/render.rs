@@ -8,7 +8,8 @@ use serde::Deserialize;
 use crate::models::{CalDavAccount, Place, Tag, Task, TaskList};
 use crate::view::{
     bucket_for, build_url, compute_counts, content_color, due_display, format_time_12,
-    parse_date, recurrence_display, reminder_display, row_due_label, sort_tasks, start_display,
+    is_recurring, parse_date, recurrence_display, reminder_display, row_due_label, sort_tasks,
+    start_display,
     task_matches_view, today, url_encode, Counts, View,
 };
 
@@ -823,6 +824,7 @@ fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &
     let note_lines = notes.lines().count();
     let has_more_notes = note_lines > 2;
 
+    let recurring = is_recurring(task);
     let check_class = if task.completed {
         "material-symbols-outlined filled check-icon"
     } else {
@@ -830,13 +832,22 @@ fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &
     };
     let check_icon = if task.completed {
         "check_circle"
+    } else if recurring {
+        "repeat"
     } else {
         "radio_button_unchecked"
+    };
+    let check_label = if task.completed {
+        "Mark incomplete"
+    } else if recurring {
+        "Complete recurring task"
+    } else {
+        "Mark completed"
     };
 
     html! {
         div class=(classes) data-nav data-href=(href) data-task-id=(task.id) style=(style) tabindex="0" role="link" aria-label=(task.title.clone()) {
-            button type="button" class="check-btn" data-action="toggle-task" data-id=(task.id) data-completed=(if task.completed { "true" } else { "false" }) aria-label=(if task.completed { "Mark incomplete" } else { "Mark completed" }) {
+            button type="button" class="check-btn" data-action="toggle-task" data-id=(task.id) data-completed=(if task.completed { "true" } else { "false" }) aria-label=(check_label) {
                 span class=(format!("{check_class} priority-{}", task.priority)) aria-hidden="true" { (check_icon) }
             }
             div class="task-row-body" {
@@ -1113,7 +1124,7 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
         div class="editor-action-bar" {
             div class="action-bar" {
                 button type="button" class="action-text-btn" data-action="toggle-complete-editor" id="editor-complete-btn" {
-                    span class="material-symbols-outlined" id="editor-complete-icon" aria-hidden="true" { (if completed { "radio_button_unchecked" } else { "check_circle" }) }
+                    span class="material-symbols-outlined" id="editor-complete-icon" aria-hidden="true" { (if completed { "radio_button_unchecked" } else if has_recurrence { "repeat" } else { "check_circle" }) }
                     span id="editor-complete-label" { (if completed { "Mark incomplete" } else { "Mark completed" }) }
                 }
                 div class="menu-anchor" {
@@ -1336,8 +1347,11 @@ fn render_subtask_row(sub: &Task) -> Markup {
     } else {
         "subtask-row"
     };
+    let recurring = is_recurring(sub);
     let icon = if sub.completed {
         "check_circle"
+    } else if recurring {
+        "repeat"
     } else {
         "radio_button_unchecked"
     };
@@ -1347,7 +1361,7 @@ fn render_subtask_row(sub: &Task) -> Markup {
         format!("material-symbols-outlined check-icon priority-{}", sub.priority)
     };
     html! {
-        div class=(row_class) data-id=(sub.id) data-completed=(if sub.completed { "true" } else { "false" }) {
+        div class=(row_class) data-id=(sub.id) data-completed=(if sub.completed { "true" } else { "false" }) data-recurring=(if recurring { "true" } else { "false" }) {
             button type="button" class="check-btn subtask-check" data-action="toggle-subtask-row" aria-label="Toggle subtask" {
                 span class=(icon_class) aria-hidden="true" { (icon) }
             }

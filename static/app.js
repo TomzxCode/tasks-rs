@@ -790,6 +790,7 @@
     row.className = 'subtask-row' + (completed ? ' completed' : '');
     row.dataset.id = id == null ? '' : String(id);
     row.dataset.completed = completed ? 'true' : 'false';
+    row.dataset.recurring = 'false';
 
     const check = document.createElement('button');
     check.type = 'button';
@@ -841,7 +842,8 @@
     const icon = row.querySelector('.check-icon');
     if (icon) {
       icon.classList.toggle('filled', completed);
-      icon.textContent = completed ? 'check_circle' : 'radio_button_unchecked';
+      const recurring = row.dataset.recurring === 'true';
+      icon.textContent = completed ? 'check_circle' : recurring ? 'repeat' : 'radio_button_unchecked';
     }
   }
 

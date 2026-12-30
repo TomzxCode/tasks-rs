@@ -489,3 +489,42 @@ async fn backup_export_and_clear_completed_tasks() {
         .iter()
         .any(|task| task["title"] == "Water the plants"));
 }
+
+#[tokio::test]
+async fn recurring_tasks_show_repeat_icon_instead_of_checkbox() {
+    let app = test_app();
+    let (_, work) = request(&app, Method::GET, "/?view=list-2", None).await;
+    assert!(work.contains("TPS Reports"));
+    assert!(work.contains(">repeat<"));
+    assert!(work.contains("aria-label=\"Complete recurring task\""));
+    assert!(!work.contains(">radio_button_unchecked<"));
+
+    let (_, all) = request(&app, Method::GET, "/?view=all", None).await;
+    assert!(all.contains("Call dentist"));
+    assert!(all.contains(">repeat<"));
+    assert!(all.contains(">radio_button_unchecked<"));
+
+    let (_, completed) = request(&app, Method::GET, "/?view=completed", None).await;
+    assert!(completed.contains("Water the plants"));
+    assert!(completed.contains(">check_circle<"));
+    assert!(!completed.contains("aria-label=\"Complete recurring task\""));
+
+    let (_, backup_body) = request(&app, Method::GET, "/api/backup", None).await;
+    let backup = parse(&backup_body);
+    let tps_id = backup["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["title"] == "TPS Reports")
+        .and_then(|task| task["id"].as_i64())
+        .expect("TPS Reports id");
+    let (_, editor) = request(
+        &app,
+        Method::GET,
+        &format!("/?view=list-2&task={tps_id}"),
+        None,
+    )
+    .await;
+    assert!(editor.contains("id=\"editor-complete-icon\" aria-hidden=\"true\">repeat<"));
+    assert!(editor.contains("id=\"editor-complete-label\">Mark completed<"));
+}

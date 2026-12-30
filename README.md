@@ -49,8 +49,9 @@ with the sample data.
   editing, and deletion. Deleting a local list moves its tasks to another list.
 - Task list grouped by Overdue, Today, Tomorrow, Upcoming, Later, No date and
   Completed, with collapsible sections and nested subtasks.
-- Task rows with priority colored checkboxes, due labels, notes preview with
-  Show more, subtask counts, place chips and tag chips.
+- Task rows with priority colored checkboxes (a repeat icon for recurring
+  tasks), due labels, notes preview with Show more, subtask counts, place
+  chips and tag chips.
 - Editor pane for title, list, start date, due date, reminders, repeat rule,
   tags, priority, description and editable subtasks.
 - Bottom floating toolbar with drawer, sort, search and add actions, plus a
