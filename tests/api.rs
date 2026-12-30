@@ -700,3 +700,51 @@ async fn sort_drawer_settings_control_order_grouping_and_visibility() {
     assert!(search.contains("data-sort-panel=\"sort\""));
     assert!(!search.contains("data-sort-panel=\"group\""));
 }
+
+#[tokio::test]
+async fn completed_tasks_still_show_due_date_without_overdue_style() {
+    let app = test_app();
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        "/api/sort-settings",
+        Some(json!({ "group": "none", "show_completed": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A completed task due today keeps its deadline label.
+    let (_, completed) = request(&app, Method::GET, "/?view=completed", None).await;
+    assert!(completed.contains("Water the plants"));
+    assert!(completed.contains("class=\"task-due\">Today<"), "{completed}");
+
+    // Completing an overdue task keeps its label but does not mark it overdue.
+    let (_, backup_body) = request(&app, Method::GET, "/api/backup", None).await;
+    let backup = parse(&backup_body);
+    let pay_id = backup["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["title"] == "Pay electricity bill")
+        .and_then(|task| task["id"].as_i64())
+        .expect("Pay electricity bill id");
+    let (_, today_before) = request(&app, Method::GET, "/?view=today", None).await;
+    assert!(
+        today_before.contains("class=\"task-due overdue\">Yesterday<"),
+        "incomplete overdue task should be styled overdue"
+    );
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        &format!("/api/tasks/{pay_id}/toggle"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, completed) = request(&app, Method::GET, "/?view=completed", None).await;
+    assert!(
+        completed.contains("class=\"task-due\">Yesterday<"),
+        "completed overdue task should show its deadline without overdue styling"
+    );
+    assert!(!completed.contains("class=\"task-due overdue\">Yesterday<"));
+}

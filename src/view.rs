@@ -279,11 +279,16 @@ pub fn row_due_label(
     today: NaiveDate,
     sort_due: bool,
 ) -> Option<(String, bool)> {
-    if task.completed {
-        return None;
-    }
     let date = task.due_date.as_deref().and_then(parse_date)?;
     let time = task.due_time.as_deref().filter(|value| !value.is_empty());
+    if task.completed {
+        let base = human_date(date, today);
+        let label = match time {
+            Some(time) => format!("{base} {}", format_time_12(time)),
+            None => base,
+        };
+        return Some((label, false));
+    }
     if date < today {
         let days = (today - date).num_days();
         let label = if days == 1 {
