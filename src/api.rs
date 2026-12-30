@@ -1,0 +1,266 @@
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{post, put};
+use axum::{Json, Router};
+use serde_json::json;
+
+use crate::models::{EntityInput, Task, TaskInput, Tag, TaskList, Place};
+use crate::{db, AppState};
+
+pub struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, message)
+    }
+
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, message)
+    }
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::internal(error.to_string())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({ "error": self.message }))).into_response()
+    }
+}
+
+pub fn api_router() -> Router<AppState> {
+    Router::new()
+        .route("/tasks", post(create_task))
+        .route("/tasks/{id}", put(update_task).delete(delete_task_handler))
+        .route("/tasks/{id}/toggle", post(toggle_task))
+        .route("/tasks/{id}/toggle-subtasks", post(toggle_subtasks))
+        .route("/lists", post(create_list))
+        .route("/lists/{id}", put(update_list).delete(delete_list_handler))
+        .route("/tags", post(create_tag))
+        .route("/tags/{id}", put(update_tag).delete(delete_tag_handler))
+        .route("/places", post(create_place))
+        .route("/places/{id}", put(update_place).delete(delete_place_handler))
+}
+
+async fn create_task(
+    State(state): State<AppState>,
+    Json(input): Json<TaskInput>,
+) -> Result<(StatusCode, Json<Task>), ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    let task = db::create_task(&conn, &input)?;
+    Ok((StatusCode::CREATED, Json(task)))
+}
+
+async fn update_task(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<TaskInput>,
+) -> Result<Json<Task>, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    match db::update_task(&conn, id, &input)? {
+        Some(task) => Ok(Json(task)),
+        None => Err(ApiError::not_found("Task not found")),
+    }
+}
+
+async fn delete_task_handler(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    if db::delete_task(&conn, id)? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("Task not found"))
+    }
+}
+
+async fn toggle_task(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    match db::toggle_completed(&conn, id)? {
+        Some(task) => Ok(Json(json!({
+            "id": task.id,
+            "completed": task.completed,
+        }))),
+        None => Err(ApiError::not_found("Task not found")),
+    }
+}
+
+async fn toggle_subtasks(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    match db::toggle_collapsed(&conn, id)? {
+        Some(collapsed) => Ok(Json(json!({
+            "id": id,
+            "collapsed": collapsed,
+        }))),
+        None => Err(ApiError::not_found("Task not found")),
+    }
+}
+
+async fn create_list(
+    State(state): State<AppState>,
+    Json(input): Json<EntityInput>,
+) -> Result<(StatusCode, Json<TaskList>), ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    let list = db::create_list(&conn, &input)?;
+    Ok((StatusCode::CREATED, Json(list)))
+}
+
+async fn update_list(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<EntityInput>,
+) -> Result<Json<TaskList>, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    match db::update_list(&conn, id, &input)? {
+        Some(list) => Ok(Json(list)),
+        None => Err(ApiError::not_found("List not found")),
+    }
+}
+
+async fn delete_list_handler(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM lists", [], |row| row.get(0))?;
+    if count <= 1 {
+        return Err(ApiError::bad_request("Cannot delete the last list"));
+    }
+    match db::delete_list(&conn, id)? {
+        Some(other) => Ok(Json(json!({ "moved_to": other }))),
+        None => Err(ApiError::not_found("List not found")),
+    }
+}
+
+async fn create_tag(
+    State(state): State<AppState>,
+    Json(input): Json<EntityInput>,
+) -> Result<(StatusCode, Json<Tag>), ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    let tag = db::create_tag(&conn, &input)?;
+    Ok((StatusCode::CREATED, Json(tag)))
+}
+
+async fn update_tag(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<EntityInput>,
+) -> Result<Json<Tag>, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    match db::update_tag(&conn, id, &input)? {
+        Some(tag) => Ok(Json(tag)),
+        None => Err(ApiError::not_found("Tag not found")),
+    }
+}
+
+async fn delete_tag_handler(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    if db::delete_tag(&conn, id)? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("Tag not found"))
+    }
+}
+
+async fn create_place(
+    State(state): State<AppState>,
+    Json(input): Json<EntityInput>,
+) -> Result<(StatusCode, Json<Place>), ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    let place = db::create_place(&conn, &input)?;
+    Ok((StatusCode::CREATED, Json(place)))
+}
+
+async fn update_place(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<EntityInput>,
+) -> Result<Json<Place>, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    match db::update_place(&conn, id, &input)? {
+        Some(place) => Ok(Json(place)),
+        None => Err(ApiError::not_found("Place not found")),
+    }
+}
+
+async fn delete_place_handler(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    if db::delete_place(&conn, id)? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("Place not found"))
+    }
+}

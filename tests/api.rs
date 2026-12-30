@@ -1,0 +1,417 @@
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
+use serde_json::{json, Value};
+use tasks_rs::{app, AppState};
+use tower::ServiceExt;
+
+async fn request(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, String) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    let body = match body {
+        Some(value) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(builder.body(body).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn test_app() -> Router {
+    app(AppState::in_memory().expect("in-memory app"))
+}
+
+fn parse(body: &str) -> Value {
+    serde_json::from_str(body).expect("json body")
+}
+
+#[tokio::test]
+async fn home_page_renders_seeded_tasks_ui() {
+    let app = test_app();
+    let (status, body) = request(&app, Method::GET, "/", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("My Tasks"));
+    assert!(body.contains("Buy groceries"));
+    assert!(body.contains("Plan weekend trip"));
+    assert!(body.contains("material-symbols-outlined"));
+    assert!(body.contains("/static/app.css"));
+    assert!(body.contains("Today"));
+    assert!(body.contains("Completed"));
+}
+
+#[tokio::test]
+async fn static_assets_are_served() {
+    let app = test_app();
+    let (status, css) = request(&app, Method::GET, "/static/app.css", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(css.contains("--primary"));
+    assert!(css.contains(".floating-toolbar"));
+
+    let (status, js) = request(&app, Method::GET, "/static/app.js", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(js.contains("toggle-task"));
+
+    let (status, font) = request(
+        &app,
+        Method::GET,
+        "/static/fonts/material-symbols-outlined.woff2",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!font.is_empty());
+}
+
+#[tokio::test]
+async fn task_crud_round_trip() {
+    let app = test_app();
+    let create_payload = json!({
+        "list_id": 1,
+        "title": "Test task",
+        "notes": "Some notes",
+        "due_date": null,
+        "due_time": null,
+        "start_date": null,
+        "priority": 2,
+        "completed": false,
+        "recurrence": null,
+        "place_id": null,
+        "reminders": ["2030-01-02T09:30"],
+        "tags": [1, 3],
+        "subtasks": [
+            { "title": "First subtask" },
+            { "title": "Second subtask", "completed": true }
+        ]
+    });
+    let (status, body) = request(&app, Method::POST, "/api/tasks", Some(create_payload)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created = parse(&body);
+    let id = created["id"].as_i64().expect("task id");
+    assert_eq!(created["title"], "Test task");
+    assert_eq!(created["priority"], 2);
+    assert_eq!(created["tags"], json!([1, 3]));
+    assert_eq!(created["reminders"], json!(["2030-01-02T09:30"]));
+
+    let (status, page) = request(
+        &app,
+        Method::GET,
+        &format!("/?view=list-1&task={id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("Test task"));
+    assert!(page.contains("First subtask"));
+    assert!(page.contains("Second subtask"));
+
+    // Read the child ids from the editor so we can keep one, edit it, and remove the other.
+    let child_ids: Vec<i64> = page
+        .split("class=\"subtask-row")
+        .skip(1)
+        .filter_map(|chunk| {
+            let rest = chunk.split("data-id=\"").nth(1)?;
+            rest.split('"').next()?.parse::<i64>().ok()
+        })
+        .collect();
+    assert_eq!(child_ids.len(), 2, "expected two rendered subtasks: {page}");
+
+    let update_payload = json!({
+        "list_id": 1,
+        "title": "Updated task",
+        "notes": "Updated notes",
+        "due_date": "2030-01-01",
+        "due_time": "10:30",
+        "start_date": "2029-12-30",
+        "priority": 3,
+        "completed": false,
+        "recurrence": "weekly",
+        "place_id": 4,
+        "reminders": [],
+        "tags": [2],
+        "subtasks": [
+            { "id": child_ids[0], "title": "First subtask edited", "completed": true },
+            { "title": "Third subtask", "completed": false }
+        ]
+    });
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/tasks/{id}"),
+        Some(update_payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let updated = parse(&body);
+    assert_eq!(updated["title"], "Updated task");
+    assert_eq!(updated["due_date"], "2030-01-01");
+    assert_eq!(updated["due_time"], "10:30");
+    assert_eq!(updated["start_date"], "2029-12-30");
+    assert_eq!(updated["priority"], 3);
+    assert_eq!(updated["recurrence"], "weekly");
+    assert_eq!(updated["place_id"], 4);
+    assert_eq!(updated["tags"], json!([2]));
+    assert_eq!(updated["reminders"], json!([]));
+
+    let (_, page) = request(
+        &app,
+        Method::GET,
+        &format!("/?view=list-1&task={id}"),
+        None,
+    )
+    .await;
+    assert!(page.contains("Updated task"));
+    assert!(page.contains("First subtask edited"));
+    assert!(page.contains("Third subtask"));
+    assert!(!page.contains("Second subtask"));
+
+    // Complete, verify it leaves the open list and shows under Completed.
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        &format!("/api/tasks/{id}/toggle"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(parse(&body)["completed"], true);
+    let (_, page) = request(&app, Method::GET, "/?view=list-1", None).await;
+    assert!(!page.contains("Updated task"));
+    let (_, page) = request(&app, Method::GET, "/?view=completed", None).await;
+    assert!(page.contains("Updated task"));
+
+    // Toggle subtask collapse state.
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        &format!("/api/tasks/{id}/toggle-subtasks"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(parse(&body)["collapsed"], true);
+
+    // Clear nullable fields with null values.
+    let clear_payload = json!({
+        "list_id": 1,
+        "title": "Updated task",
+        "notes": "",
+        "due_date": null,
+        "due_time": null,
+        "start_date": null,
+        "priority": 0,
+        "completed": false,
+        "recurrence": null,
+        "place_id": null,
+        "reminders": [],
+        "tags": [],
+        "subtasks": []
+    });
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/tasks/{id}"),
+        Some(clear_payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cleared = parse(&body);
+    assert!(cleared["due_date"].is_null());
+    assert!(cleared["due_time"].is_null());
+    assert!(cleared["start_date"].is_null());
+    assert!(cleared["recurrence"].is_null());
+    assert!(cleared["place_id"].is_null());
+    assert_eq!(cleared["tags"], json!([]));
+
+    let (status, _) = request(
+        &app,
+        Method::DELETE,
+        &format!("/api/tasks/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = request(
+        &app,
+        Method::DELETE,
+        &format!("/api/tasks/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn views_filter_and_render_tasks() {
+    let app = test_app();
+
+    let (_, today) = request(&app, Method::GET, "/?view=today", None).await;
+    assert!(today.contains("Buy groceries"));
+    assert!(today.contains("Pay electricity bill"));
+    assert!(today.contains("Call dentist"));
+    assert!(!today.contains("TPS Reports"));
+
+    let (_, upcoming) = request(&app, Method::GET, "/?view=upcoming", None).await;
+    assert!(upcoming.contains("TPS Reports"));
+    assert!(upcoming.contains("Plan weekend trip"));
+    assert!(!upcoming.contains("Call dentist"));
+
+    let (_, completed) = request(&app, Method::GET, "/?view=completed", None).await;
+    assert!(completed.contains("Water the plants"));
+    assert!(!completed.contains("Buy groceries"));
+
+    let (_, calls) = request(&app, Method::GET, "/?view=tag-3", None).await;
+    assert!(calls.contains("Call dentist"));
+    assert!(calls.contains("Call Joe&#39;s Plumbing") || calls.contains("Call Joe's Plumbing"));
+    assert!(!calls.contains("TPS Reports"));
+
+    let (_, whole_foods) = request(&app, Method::GET, "/?view=place-4", None).await;
+    assert!(whole_foods.contains("Buy groceries"));
+    assert!(!whole_foods.contains("TPS Reports"));
+
+    let (_, search) = request(&app, Method::GET, "/?view=search&q=tps", None).await;
+    assert!(search.contains("TPS Reports"));
+    assert!(!search.contains("Buy groceries"));
+
+    let (_, empty_search) = request(&app, Method::GET, "/?view=search&q=zzzz", None).await;
+    assert!(empty_search.contains("No results"));
+}
+
+#[tokio::test]
+async fn lists_tags_and_places_crud() {
+    let app = test_app();
+
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        "/api/lists",
+        Some(json!({ "name": "Reading", "color": "#9C27B0", "icon": "book" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let list_id = parse(&body)["id"].as_i64().expect("list id");
+
+    let (_, page) = request(&app, Method::GET, &format!("/?view=list-{list_id}"), None).await;
+    assert!(page.contains("Reading"));
+    assert!(page.contains("No tasks"));
+
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/lists/{list_id}"),
+        Some(json!({ "name": "Books", "color": "#0B8043", "icon": "book" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(parse(&body)["name"], "Books");
+
+    let (status, _) = request(&app, Method::DELETE, &format!("/api/lists/{list_id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        "/api/tags",
+        Some(json!({ "name": "Urgent", "color": "#D50000", "icon": "priority_high" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let tag_id = parse(&body)["id"].as_i64().expect("tag id");
+    let (status, _) = request(&app, Method::DELETE, &format!("/api/tags/{tag_id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        "/api/places",
+        Some(json!({ "name": "Library", "color": "#607D8B", "icon": "book" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let place_id = parse(&body)["id"].as_i64().expect("place id");
+    let (status, _) = request(&app, Method::DELETE, &format!("/api/places/{place_id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // The last remaining list cannot be deleted; earlier deletes move tasks to another list.
+    for id in [1, 2, 3] {
+        let (status, _) = request(&app, Method::DELETE, &format!("/api/lists/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "delete list {id}");
+    }
+    let (status, body) = request(&app, Method::DELETE, "/api/lists/4", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("last list"));
+}
+
+#[tokio::test]
+async fn missing_resources_return_not_found() {
+    let app = test_app();
+    let payload = json!({
+        "list_id": 1,
+        "title": "Nope",
+        "notes": "",
+        "due_date": null,
+        "due_time": null,
+        "start_date": null,
+        "priority": 0,
+        "completed": false,
+        "recurrence": null,
+        "place_id": null,
+        "reminders": [],
+        "tags": [],
+        "subtasks": []
+    });
+    let (status, _) = request(&app, Method::PUT, "/api/tasks/99999", Some(payload)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = request(&app, Method::POST, "/api/tasks/99999/toggle", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = request(&app, Method::POST, "/api/tasks/99999/toggle-subtasks", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = request(&app, Method::DELETE, "/api/tasks/99999", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = request(
+        &app,
+        Method::PUT,
+        "/api/tags/99999",
+        Some(json!({ "name": "x" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn task_titles_are_html_escaped() {
+    let app = test_app();
+    let (status, _body) = request(
+        &app,
+        Method::POST,
+        "/api/tasks",
+        Some(json!({
+            "list_id": 1,
+            "title": "<script>alert('x')</script>",
+            "notes": "",
+            "due_date": null,
+            "due_time": null,
+            "start_date": null,
+            "priority": 0,
+            "completed": false,
+            "recurrence": null,
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, page) = request(&app, Method::GET, "/?view=list-1", None).await;
+    assert!(!page.contains("<script>alert('x')</script>"));
+    assert!(page.contains("&lt;script&gt;alert"));
+}

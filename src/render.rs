@@ -1,0 +1,1307 @@
+use std::collections::HashMap;
+
+use chrono::NaiveDate;
+use maud::{html, Markup, PreEscaped, DOCTYPE};
+use rusqlite::Connection;
+use serde::Deserialize;
+
+use crate::models::{Place, Tag, Task, TaskList};
+use crate::view::{
+    bucket_for, build_url, compute_counts, content_color, due_display, parse_date,
+    recurrence_display, reminder_display, row_due_label, sort_tasks, start_display,
+    task_matches_view, today, Counts, View,
+};
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct PageQuery {
+    #[serde(default)]
+    pub view: Option<String>,
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+}
+
+pub struct PageData {
+    pub lists: Vec<TaskList>,
+    pub tags: Vec<Tag>,
+    pub places: Vec<Place>,
+    pub tasks: Vec<Task>,
+    pub today: NaiveDate,
+    pub view: View,
+    pub query: PageQuery,
+    pub sort: String,
+    pub counts: Counts,
+}
+
+pub const PRESET_COLORS: &[(&str, &str)] = &[
+    ("Tomato", "#D50000"),
+    ("Red", "#F44336"),
+    ("Deep orange", "#FF5722"),
+    ("Tangerine", "#F4511E"),
+    ("Pumpkin", "#EF6C00"),
+    ("Orange", "#FF9800"),
+    ("Mango", "#F09300"),
+    ("Banana", "#F6BF26"),
+    ("Amber", "#FFC107"),
+    ("Citron", "#E4C441"),
+    ("Yellow", "#FFEB3B"),
+    ("Lime", "#CDDC39"),
+    ("Avocado", "#C0CA33"),
+    ("Light green", "#8BC34A"),
+    ("Pistachio", "#7CB342"),
+    ("Green", "#4CAF50"),
+    ("Basil", "#0B8043"),
+    ("Teal", "#009688"),
+    ("Sage", "#33B679"),
+    ("Cyan", "#00BCD4"),
+    ("Light blue", "#03A9F4"),
+    ("Peacock", "#039BE5"),
+    ("Blue", "#2196F3"),
+    ("Cobalt", "#4285F4"),
+    ("Indigo", "#3F51B5"),
+    ("Lavender", "#7986CB"),
+    ("Wisteria", "#B39DDB"),
+    ("Amethyst", "#9E69AF"),
+    ("Deep purple", "#673AB7"),
+    ("Grape", "#8E24AA"),
+    ("Purple", "#9C27B0"),
+    ("Radicchio", "#AD1457"),
+    ("Pink", "#E91E63"),
+    ("Cherry blossom", "#D81B60"),
+    ("Flamingo", "#E67C73"),
+    ("Brown", "#795548"),
+    ("Graphite", "#616161"),
+    ("Birch", "#A79B8E"),
+    ("Grey", "#9E9E9E"),
+    ("Blue grey", "#607D8B"),
+];
+
+const ENTITY_ICONS: &[&str] = &[
+    "list",
+    "inbox",
+    "work",
+    "home",
+    "shopping_cart",
+    "star",
+    "favorite",
+    "flag",
+    "label",
+    "location_on",
+    "school",
+    "fitness_center",
+    "restaurant",
+    "flight",
+    "pets",
+    "book",
+    "lightbulb",
+    "call",
+];
+
+pub fn sym(name: &str, filled: bool) -> Markup {
+    let class = if filled {
+        "material-symbols-outlined filled"
+    } else {
+        "material-symbols-outlined"
+    };
+    html! { span class=(class) aria-hidden="true" { (name) } }
+}
+
+pub fn render_page(conn: &Connection, query: &PageQuery) -> rusqlite::Result<String> {
+    let lists = crate::db::all_lists(conn)?;
+    let tags = crate::db::all_tags(conn)?;
+    let places = crate::db::all_places(conn)?;
+    let tasks = crate::db::all_tasks(conn)?;
+    let today = today();
+    let view = View::parse(query.view.as_deref(), &lists, &tags, &places);
+    let sort = match query.sort.as_deref() {
+        Some("priority") => "priority".to_string(),
+        Some("title") => "title".to_string(),
+        Some("created") => "created".to_string(),
+        _ => "due".to_string(),
+    };
+    let counts = compute_counts(&tasks, today);
+    let data = PageData {
+        lists,
+        tags,
+        places,
+        tasks,
+        today,
+        view,
+        query: query.clone(),
+        sort,
+        counts,
+    };
+    Ok(render_app(&data).into_string())
+}
+
+fn view_url(view: &View, sort: &str) -> String {
+    build_url(&view.raw(), None, None, Some(sort))
+}
+
+fn current_q<'a>(data: &'a PageData) -> Option<&'a str> {
+    if data.view == View::Search {
+        data.query.q.as_deref()
+    } else {
+        None
+    }
+}
+
+fn task_url(data: &PageData, id: i64) -> String {
+    build_url(
+        &data.view.raw(),
+        current_q(data),
+        Some(&id.to_string()),
+        Some(&data.sort),
+    )
+}
+
+fn new_task_url(data: &PageData) -> String {
+    build_url(
+        &data.view.raw(),
+        current_q(data),
+        Some("new"),
+        Some(&data.sort),
+    )
+}
+
+fn find_list<'a>(data: &'a PageData, id: i64) -> Option<&'a TaskList> {
+    data.lists.iter().find(|item| item.id == id)
+}
+
+fn find_tag<'a>(data: &'a PageData, id: i64) -> Option<&'a Tag> {
+    data.tags.iter().find(|item| item.id == id)
+}
+
+fn find_place<'a>(data: &'a PageData, id: i64) -> Option<&'a Place> {
+    data.places.iter().find(|item| item.id == id)
+}
+
+fn render_app(data: &PageData) -> Markup {
+    let editor_task = match data.query.task.as_deref() {
+        Some("new") => Some(None),
+        Some(id) => id
+            .parse::<i64>()
+            .ok()
+            .and_then(|id| data.tasks.iter().find(|task| task.id == id))
+            .map(Some),
+        None => None,
+    };
+    let has_editor = editor_task.is_some();
+    let mut app_class = String::from("app");
+    if has_editor {
+        app_class.push_str(" editor-open");
+    }
+    if data.view == View::Search {
+        app_class.push_str(" search-view");
+    }
+
+    let bootstrap = serde_json::json!({
+        "lists": data.lists,
+        "tags": data.tags,
+        "places": data.places,
+        "today": data.today.format("%Y-%m-%d").to_string(),
+    })
+    .to_string()
+    .replace("</", "<\\/");
+
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                meta name="color-scheme" content="light dark";
+                title { "Tasks" }
+                script { (PreEscaped(THEME_BOOT_SCRIPT)) }
+                link rel="stylesheet" href="/static/app.css";
+            }
+            body {
+                div id="app" class=(app_class) data-view=(data.view.raw()) data-sort=(data.sort) {
+                    div class="scrim" data-action="close-drawer" {}
+                    (render_sidebar(data))
+                    main class="main" {
+                        (render_list_pane(data))
+                        (render_editor_pane(data, editor_task))
+                    }
+                    div id="snackbar" class="snackbar" hidden {
+                        span id="snackbar-text" {}
+                        button type="button" class="snackbar-action" id="snackbar-action" data-action="snackbar-action" { "Undo" }
+                    }
+                    script id="app-data" type="application/json" { (PreEscaped(bootstrap)) }
+                    (render_modals(data))
+                }
+                script src="/static/app.js" {}
+            }
+        }
+    }
+}
+
+const THEME_BOOT_SCRIPT: &str = r#"
+(function () {
+  try {
+    var settings = JSON.parse(localStorage.getItem('tasks-rs-settings') || '{}');
+    var theme = settings.theme || 'system';
+    if (theme === 'light' || theme === 'dark') {
+      document.documentElement.dataset.theme = theme;
+    }
+  } catch (error) {}
+})();
+"#;
+
+fn render_sidebar(data: &PageData) -> Markup {
+    let sort = data.sort.as_str();
+    let mut filter_rows: Vec<Markup> = Vec::new();
+    let filters = [
+        ("Today", "today", View::Today, data.counts.today),
+        ("Upcoming", "schedule", View::Upcoming, data.counts.upcoming),
+        ("All Tasks", "all_inbox", View::All, data.counts.all),
+        ("Completed", "history", View::Completed, data.counts.completed),
+    ];
+    for (label, icon, view, count) in filters {
+        filter_rows.push(render_drawer_link(
+            &view_url(&view, sort),
+            icon,
+            label,
+            None,
+            count,
+            data.view == view,
+        ));
+    }
+
+    let mut tag_rows: Vec<Markup> = Vec::new();
+    let mut tags_sorted: Vec<&Tag> = data.tags.iter().collect();
+    tags_sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    for tag in tags_sorted {
+        let view = View::Tag(tag.id);
+        let count = *data.counts.tags.get(&tag.id).unwrap_or(&0);
+        tag_rows.push(render_drawer_link(
+            &view_url(&view, sort),
+            &tag.icon,
+            &tag.name,
+            Some(&tag.color),
+            count,
+            data.view == view,
+        ));
+    }
+
+    let mut place_rows: Vec<Markup> = Vec::new();
+    let mut places_sorted: Vec<&Place> = data.places.iter().collect();
+    places_sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    for place in places_sorted {
+        let view = View::Place(place.id);
+        let count = *data.counts.places.get(&place.id).unwrap_or(&0);
+        place_rows.push(render_drawer_link(
+            &view_url(&view, sort),
+            &place.icon,
+            &place.name,
+            Some(&place.color),
+            count,
+            data.view == view,
+        ));
+    }
+
+    let mut list_rows: Vec<Markup> = Vec::new();
+    for list in &data.lists {
+        let view = View::List(list.id);
+        let count = *data.counts.lists.get(&list.id).unwrap_or(&0);
+        list_rows.push(render_drawer_link(
+            &view_url(&view, sort),
+            &list.icon,
+            &list.name,
+            Some(&list.color),
+            count,
+            data.view == view,
+        ));
+    }
+
+    html! {
+        aside class="sidebar" id="sidebar" {
+            div class="sidebar-header" {
+                button type="button" class="icon-btn" id="sidebar-menu-btn" data-action="toggle-sidebar" title="Collapse sidebar" aria-label="Toggle sidebar" {
+                    (sym("menu", false))
+                }
+                button type="button" class="icon-btn" data-action="open-settings" title="Settings" aria-label="Settings" {
+                    (sym("settings", false))
+                }
+            }
+            div class="drawer-scroll" id="drawer-scroll" {
+                (render_drawer_group("filters", "Filters", None, &filter_rows))
+                (render_drawer_group("tags", "Tags", Some(("tag", "New tag")), &tag_rows))
+                (render_drawer_group("places", "Places", Some(("place", "New place")), &place_rows))
+                (render_drawer_group("lists", "Lists", Some(("list", "New list")), &list_rows))
+            }
+            div class="sidebar-search" id="sidebar-search" {
+                div class="sidebar-search-field" id="sidebar-search-field" {
+                    (sym("search", false))
+                    input id="drawer-search-input" type="text" placeholder="Search" autocomplete="off" aria-label="Search lists and tags" {}
+                    button type="button" class="icon-btn icon-btn-sm" data-action="close-sidebar-search" aria-label="Close search" {
+                        (sym("close", false))
+                    }
+                }
+                button type="button" class="search-fab" data-action="expand-sidebar-search" title="Search" aria-label="Search" {
+                    (sym("search", false))
+                }
+            }
+        }
+    }
+}
+
+fn render_drawer_group(
+    group: &str,
+    title: &str,
+    add: Option<(&str, &str)>,
+    rows: &[Markup],
+) -> Markup {
+    html! {
+        div class="drawer-group" data-group=(group) {
+            div class="drawer-row drawer-header" {
+                button type="button" class="drawer-header-toggle" data-action="toggle-drawer-group" aria-expanded="true" {
+                    span class="drawer-header-title" { (title) }
+                    span class="material-symbols-outlined drawer-chevron" aria-hidden="true" { "expand_more" }
+                }
+                @if let Some((entity, label)) = add {
+                    button type="button" class="icon-btn icon-btn-sm drawer-add" data-action="open-new-entity" data-entity=(entity) title=(label) aria-label=(label) {
+                        (sym("add", false))
+                    }
+                }
+            }
+            div class="drawer-group-items" {
+                @for row in rows { (row) }
+            }
+        }
+    }
+}
+
+fn render_drawer_link(
+    href: &str,
+    icon: &str,
+    label: &str,
+    color: Option<&str>,
+    count: i64,
+    selected: bool,
+) -> Markup {
+    let class = if selected {
+        "drawer-row drawer-filter-item selected"
+    } else {
+        "drawer-row drawer-filter-item"
+    };
+    let style = color
+        .map(|value| format!("--item-color: {value};"))
+        .unwrap_or_default();
+    html! {
+        a class=(class) href=(href) data-name=(label.to_lowercase()) title=(label) style=(style) {
+            (sym(icon, false))
+            span class="drawer-label" { (label) }
+            @if count > 0 {
+                span class="drawer-count" { (count) }
+            }
+        }
+    }
+}
+
+fn render_list_pane(data: &PageData) -> Markup {
+    let title = data.view.title(&data.lists, &data.tags, &data.places);
+    let search_query = data.query.q.clone().unwrap_or_default();
+
+    html! {
+        section class="list-pane" aria-label="Task list" {
+            header class="topbar" {
+                @if data.view == View::Search {
+                    button type="button" class="icon-btn" data-action="search-close" title="Back" aria-label="Back" {
+                        (sym("arrow_back", false))
+                    }
+                    form id="search-form" class="search-form" role="search" {
+                        (sym("search", false))
+                        input id="search-input" class="search-input" type="search" name="q" value=(search_query) placeholder="Search" autocomplete="off" aria-label="Search tasks";
+                    }
+                } @else {
+                    h1 class="topbar-title" { (title) }
+                }
+                div class="topbar-actions" {
+                    @if let Some((entity, id)) = data.view.entity() {
+                        button type="button" class="icon-btn" data-action="open-entity-edit" data-entity=(entity) data-id=(id) title=(format!("{entity} settings")) aria-label=(format!("{entity} settings")) {
+                            (sym("more_vert", false))
+                        }
+                    }
+                }
+            }
+            div class="list-scroll" id="list-scroll" {
+                @if data.view == View::Search && search_query.trim().is_empty() {
+                    (render_search_hint())
+                } @else {
+                    (render_task_content(data, &search_query))
+                }
+            }
+            div class="floating-toolbar" role="toolbar" aria-label="Task list actions" {
+                button type="button" class="icon-btn toolbar-btn" data-action="toggle-sidebar" title="Navigation drawer" aria-label="Navigation drawer" {
+                    (sym("menu", false))
+                }
+                button type="button" class="icon-btn toolbar-btn" data-action="open-sort" title="Sort mode" aria-label="Sort mode" {
+                    (sym("swap_vert", false))
+                }
+                button type="button" class="icon-btn toolbar-btn" data-action="open-search" title="Search" aria-label="Search" {
+                    (sym("search", false))
+                }
+                button type="button" class="fab" data-nav data-href=(new_task_url(data)) title="New task" aria-label="New task" {
+                    (sym("add", false))
+                }
+            }
+        }
+    }
+}
+
+fn render_search_hint() -> Markup {
+    html! {
+        div class="empty-state" {
+            span class="material-symbols-outlined empty-icon" aria-hidden="true" { "search" }
+            div class="empty-title" { "Search tasks" }
+            div class="empty-subtitle" { "Type to search across all lists." }
+        }
+    }
+}
+
+fn render_empty_state(view: &View, q: &str) -> Markup {
+    let (icon, title, subtitle) = if *view == View::Search {
+        (
+            "search_off",
+            "No results",
+            format!("Nothing matched \"{}\".", q.trim()),
+        )
+    } else {
+        ("checklist", "No tasks", "Tap + to add a task.".to_string())
+    };
+    html! {
+        div class="empty-state" {
+            span class="material-symbols-outlined empty-icon" aria-hidden="true" { (icon) }
+            div class="empty-title" { (title) }
+            div class="empty-subtitle" { (subtitle) }
+        }
+    }
+}
+
+fn build_children(tasks: &[Task]) -> HashMap<i64, Vec<Task>> {
+    let mut children: HashMap<i64, Vec<Task>> = HashMap::new();
+    for task in tasks {
+        if let Some(parent_id) = task.parent_id {
+            children.entry(parent_id).or_default().push(task.clone());
+        }
+    }
+    for list in children.values_mut() {
+        list.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
+    }
+    children
+}
+
+fn descendants_count(task_id: i64, children: &HashMap<i64, Vec<Task>>) -> usize {
+    let Some(kids) = children.get(&task_id) else {
+        return 0;
+    };
+    kids.iter()
+        .map(|child| 1 + descendants_count(child.id, children))
+        .sum()
+}
+
+fn matches_deep(
+    task_id: i64,
+    children: &HashMap<i64, Vec<Task>>,
+    view: &View,
+    query: &str,
+    today: NaiveDate,
+) -> bool {
+    let Some(kids) = children.get(&task_id) else {
+        return false;
+    };
+    kids.iter().any(|child| {
+        task_matches_view(child, view, query, today)
+            || matches_deep(child.id, children, view, query, today)
+    })
+}
+
+fn matches_with_ancestors(
+    task: &Task,
+    by_id: &HashMap<i64, &Task>,
+    view: &View,
+    q: &str,
+    today: NaiveDate,
+) -> bool {
+    if task_matches_view(task, view, q, today) {
+        return true;
+    }
+    let mut cursor = task.parent_id;
+    while let Some(parent_id) = cursor {
+        let Some(parent) = by_id.get(&parent_id) else {
+            break;
+        };
+        if task_matches_view(parent, view, q, today) {
+            return true;
+        }
+        cursor = parent.parent_id;
+    }
+    false
+}
+
+fn has_matching_ancestor(
+    task: &Task,
+    by_id: &HashMap<i64, &Task>,
+    view: &View,
+    q: &str,
+    today: NaiveDate,
+) -> bool {
+    let mut cursor = task.parent_id;
+    while let Some(parent_id) = cursor {
+        let Some(parent) = by_id.get(&parent_id) else {
+            break;
+        };
+        if task_matches_view(parent, view, q, today) {
+            return true;
+        }
+        cursor = parent.parent_id;
+    }
+    false
+}
+
+fn top_level_matches(data: &PageData, children: &HashMap<i64, Vec<Task>>, q: &str) -> Vec<Task> {
+    let by_id: HashMap<i64, &Task> = data.tasks.iter().map(|task| (task.id, task)).collect();
+    let mut result: Vec<Task> = Vec::new();
+    let nested_views = matches!(data.view, View::Search | View::Tag(_) | View::Place(_));
+    for task in &data.tasks {
+        let is_top = task.parent_id.is_none();
+        if is_top {
+            let direct = task_matches_view(task, &data.view, q, data.today);
+            let deep = nested_views && matches_deep(task.id, children, &data.view, q, data.today);
+            if direct || deep {
+                result.push(task.clone());
+            }
+        } else if nested_views {
+            let matches_self =
+                task_matches_view(task, &data.view, q, data.today)
+                    || matches_deep(task.id, children, &data.view, q, data.today);
+            if matches_self
+                && !has_matching_ancestor(task, &by_id, &data.view, q, data.today)
+                && matches_with_ancestors(task, &by_id, &data.view, q, data.today)
+            {
+                result.push(task.clone());
+            }
+        }
+    }
+    sort_tasks(&mut result, &data.sort);
+    result
+}
+
+fn render_task_content(data: &PageData, query: &str) -> Markup {
+    let children = build_children(&data.tasks);
+    let top = top_level_matches(data, &children, query);
+    if top.is_empty() {
+        return render_empty_state(&data.view, query);
+    }
+
+    if data.sort == "due" {
+        let mut buckets: Vec<(&'static str, u8, Vec<Task>)> = Vec::new();
+        for task in top {
+            let (label, order) = bucket_for(&task, data.today, &data.view);
+            if let Some(existing) = buckets.iter_mut().find(|(name, _, _)| *name == label) {
+                existing.2.push(task);
+            } else {
+                buckets.push((label, order, vec![task]));
+            }
+        }
+        buckets.sort_by_key(|(_, order, _)| *order);
+        let mut markup = Vec::new();
+        for (label, _, tasks) in buckets {
+            let rows: Vec<Markup> = tasks
+                .iter()
+                .map(|task| render_task_tree(task, 0, &children, data))
+                .collect();
+            let key = format!("{}:{}", data.view.raw(), label);
+            markup.push(html! {
+                section class="task-section" data-section=(label) {
+                    button type="button" class="section-header" data-action="toggle-section" data-section-key=(key) aria-expanded="true" {
+                        span class="section-label" { (label) }
+                        span class="material-symbols-outlined section-chevron" aria-hidden="true" { "keyboard_arrow_down" }
+                    }
+                    div class="section-body" {
+                        @for row in rows { (row) }
+                    }
+                }
+            });
+        }
+        html! { @for section in markup { (section) } }
+    } else {
+        let rows: Vec<Markup> = top
+            .iter()
+            .map(|task| render_task_tree(task, 0, &children, data))
+            .collect();
+        html! {
+            div class="task-section flat" {
+                @for row in rows { (row) }
+            }
+        }
+    }
+}
+
+fn render_task_tree(
+    task: &Task,
+    indent: usize,
+    children: &HashMap<i64, Vec<Task>>,
+    data: &PageData,
+) -> Markup {
+    let total = descendants_count(task.id, children);
+    let rows = html! {
+        (render_task_row(task, indent, total, data))
+        @if !task.collapsed {
+            @if let Some(kids) = children.get(&task.id) {
+                @for child in kids {
+                    (render_task_tree(child, indent + 1, children, data))
+                }
+            }
+        }
+    };
+    rows
+}
+
+fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &PageData) -> Markup {
+    let href = task_url(data, task.id);
+    let mut classes = String::from("task-row");
+    if task.completed {
+        classes.push_str(" completed");
+    }
+    if indent > 0 {
+        classes.push_str(" nested");
+    }
+    let style = format!("--indent: {indent};");
+    let due_label = row_due_label(task, data.today, data.sort == "due");
+
+    let mut chips: Vec<Markup> = Vec::new();
+    if total_descendants > 0 {
+        let icon = if task.collapsed {
+            "keyboard_arrow_down"
+        } else {
+            "keyboard_arrow_up"
+        };
+        chips.push(html! {
+            button type="button" class="chip chip-neutral subtask-chip" data-action="toggle-subtasks" data-id=(task.id) title="Toggle subtasks" {
+                (sym(icon, false))
+                span { (total_descendants) }
+            }
+        });
+    }
+    if let Some(place_id) = task.place_id {
+        if data.view != View::Place(place_id) {
+            if let Some(place) = find_place(data, place_id) {
+                let chip_style = format!(
+                    "--chip-bg: {}; --chip-fg: {};",
+                    place.color,
+                    content_color(&place.color)
+                );
+                chips.push(html! {
+                    a class="chip chip-colored" href=(view_url(&View::Place(place_id), &data.sort)) style=(chip_style) title=(place.name) {
+                        (sym(&place.icon, false))
+                        span { (place.name) }
+                    }
+                });
+            }
+        }
+    }
+    let mut task_tags: Vec<&Tag> = task
+        .tags
+        .iter()
+        .filter_map(|id| find_tag(data, *id))
+        .filter(|tag| data.view != View::Tag(tag.id))
+        .collect();
+    task_tags.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    for tag in task_tags {
+        let chip_style = format!(
+            "--chip-bg: {}; --chip-fg: {};",
+            tag.color,
+            content_color(&tag.color)
+        );
+        chips.push(html! {
+            a class="chip chip-colored" href=(view_url(&View::Tag(tag.id), &data.sort)) style=(chip_style) title=(tag.name) {
+                (sym(&tag.icon, false))
+                span { (tag.name) }
+            }
+        });
+    }
+
+    let notes = task.notes.trim();
+    let note_lines = notes.lines().count();
+    let has_more_notes = note_lines > 2;
+
+    let check_class = if task.completed {
+        "material-symbols-outlined filled check-icon"
+    } else {
+        "material-symbols-outlined check-icon"
+    };
+    let check_icon = if task.completed {
+        "check_circle"
+    } else {
+        "radio_button_unchecked"
+    };
+
+    html! {
+        div class=(classes) data-nav data-href=(href) data-task-id=(task.id) style=(style) tabindex="0" role="link" aria-label=(task.title.clone()) {
+            button type="button" class="check-btn" data-action="toggle-task" data-id=(task.id) data-completed=(if task.completed { "true" } else { "false" }) aria-label=(if task.completed { "Mark incomplete" } else { "Mark completed" }) {
+                span class=(format!("{check_class} priority-{}", task.priority)) aria-hidden="true" { (check_icon) }
+            }
+            div class="task-row-body" {
+                div class="task-title-line" {
+                    span class="task-title" { (task.title) }
+                    @if let Some((label, overdue)) = due_label {
+                        span class=(if overdue { "task-due overdue" } else { "task-due" }) { (label) }
+                    }
+                }
+                @if !notes.is_empty() {
+                    div class="task-notes" data-notes {
+                        span class="notes-text" { (notes) }
+                        @if has_more_notes {
+                            button type="button" class="notes-toggle" data-action="toggle-notes" { "Show more" }
+                        }
+                    }
+                }
+                @if !chips.is_empty() {
+                    div class="chips" {
+                        @for chip in chips { (chip) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_editor_pane(data: &PageData, editor: Option<Option<&Task>>) -> Markup {
+    match editor {
+        None => html! {
+            section class="editor-pane" aria-label="Task details" {
+                div class="no-task" { "No task selected" }
+            }
+        },
+        Some(task) => html! {
+            section class="editor-pane" aria-label="Task details" {
+                (render_editor(data, task))
+            }
+        },
+    }
+}
+
+fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
+    let is_new = task.is_none();
+    let default_list_id = data
+        .lists
+        .first()
+        .map(|list| list.id)
+        .unwrap_or(1);
+    let list_id = task
+        .map(|task| task.list_id)
+        .unwrap_or(match &data.view {
+            View::List(id) => *id,
+            _ => default_list_id,
+        });
+    let list = find_list(data, list_id).or_else(|| data.lists.first());
+    let list_name = list.map(|item| item.name.clone()).unwrap_or_default();
+    let list_color = list.map(|item| item.color.clone()).unwrap_or_default();
+    let list_icon = list.map(|item| item.icon.clone()).unwrap_or_else(|| "list".into());
+    let title = task.map(|task| task.title.clone()).unwrap_or_default();
+    let notes = task.map(|task| task.notes.clone()).unwrap_or_default();
+    let current_list_id = list.map(|item| item.id).unwrap_or(list_id);
+    let default_due = if is_new && data.view == View::Today {
+        Some(data.today.format("%Y-%m-%d").to_string())
+    } else {
+        None
+    };
+    let due_date = task
+        .and_then(|task| task.due_date.clone())
+        .or(default_due);
+    let due_time = task.and_then(|task| task.due_time.clone());
+    let start_date = task.and_then(|task| task.start_date.clone());
+    let priority = task.map(|task| task.priority).unwrap_or(0);
+    let completed = task.map(|task| task.completed).unwrap_or(false);
+    let recurrence = task.and_then(|task| task.recurrence.clone());
+    let place_id = task.and_then(|task| task.place_id);
+    let reminders = task.map(|task| task.reminders.clone()).unwrap_or_default();
+    let tags_csv = task
+        .map(|task| {
+            task.tags
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    let reminders_json = serde_json::to_string(&reminders).unwrap_or_else(|_| "[]".into());
+    let task_id_attr = task.map(|task| task.id.to_string()).unwrap_or_default();
+
+    let mut task_tags: Vec<&Tag> = task
+        .map(|task| {
+            task.tags
+                .iter()
+                .filter_map(|id| find_tag(data, *id))
+                .collect()
+        })
+        .unwrap_or_default();
+    task_tags.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+    let mut subtasks: Vec<&Task> = task
+        .map(|task| {
+            data.tasks
+                .iter()
+                .filter(|child| child.parent_id == Some(task.id))
+                .collect()
+        })
+        .unwrap_or_default();
+    subtasks.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
+
+    let due_value = due_display(due_date.as_deref(), due_time.as_deref(), data.today);
+    let start_value = start_display(start_date.as_deref(), data.today);
+    let due_overdue = !completed
+        && due_date
+            .as_deref()
+            .and_then(parse_date)
+            .is_some_and(|date| date < data.today);
+    let repeat_value = recurrence_display(recurrence.as_deref());
+    let has_due = due_date.is_some();
+    let has_start = start_date.is_some();
+    let has_recurrence = recurrence.as_deref().is_some_and(|v| !v.is_empty());
+
+    let mut tag_chips: Vec<Markup> = Vec::new();
+    for tag in &task_tags {
+        let style = format!(
+            "--chip-bg: {}; --chip-fg: {};",
+            tag.color,
+            content_color(&tag.color)
+        );
+        tag_chips.push(html! {
+            span class="chip chip-colored" style=(style) {
+                (sym(&tag.icon, false))
+                span { (tag.name) }
+                button type="button" class="chip-clear" data-action="remove-tag" data-id=(tag.id) aria-label=(format!("Remove {}", tag.name)) {
+                    (sym("close", false))
+                }
+            }
+        });
+    }
+
+    let mut reminder_rows: Vec<Markup> = Vec::new();
+    for (index, reminder) in reminders.iter().enumerate() {
+        reminder_rows.push(html! {
+            div class="reminder-row" {
+                (sym("notifications", false))
+                span class="reminder-text" { (reminder_display(reminder, data.today)) }
+                button type="button" class="icon-btn icon-btn-sm" data-action="remove-reminder" data-index=(index) aria-label="Remove reminder" {
+                    (sym("close", false))
+                }
+            }
+        });
+    }
+
+    html! {
+        div class="editor-topbar" {
+            button type="button" class="icon-btn" data-action="save-close" title="Save and close" aria-label="Back" {
+                (sym("arrow_back", false))
+            }
+        }
+        form id="editor-form" class="editor-form" data-new=(if is_new { "true" } else { "false" }) data-id=(task_id_attr) data-current-completed=(if completed { "true" } else { "false" }) data-parent-id=(task.and_then(|task| task.parent_id).map(|id| id.to_string()).unwrap_or_default()) {
+            input type="hidden" name="list_id" id="editor-list-id" value=(current_list_id);
+            input type="hidden" name="place_id" id="editor-place-id" value=(place_id.map(|id| id.to_string()).unwrap_or_default());
+            input type="hidden" name="priority" id="editor-priority" value=(priority);
+            input type="hidden" name="due_date" id="editor-due-date" value=(due_date.clone().unwrap_or_default());
+            input type="hidden" name="due_time" id="editor-due-time" value=(due_time.clone().unwrap_or_default());
+            input type="hidden" name="start_date" id="editor-start-date" value=(start_date.clone().unwrap_or_default());
+            input type="hidden" name="recurrence" id="editor-recurrence" value=(recurrence.clone().unwrap_or_default());
+            input type="hidden" name="completed" id="editor-completed" value=(if completed { "true" } else { "false" });
+            input type="hidden" name="tags" id="editor-tags" value=(tags_csv);
+            input type="hidden" name="reminders" id="editor-reminders" value=(reminders_json);
+            div class="editor-scroll" id="editor-scroll" {
+                div class="editor-content" {
+                    textarea id="editor-title" name="title" class="title-input" placeholder="Task title" rows="1" autocomplete="off" { (title) }
+
+                    button type="button" class="edit-card edit-row" data-action="open-list-picker" {
+                        span class="icon-chip" id="editor-list-icon" style=(format!("--row-tint: {};", list_color)) {
+                            span class="material-symbols-outlined" id="editor-list-icon-glyph" aria-hidden="true" { (list_icon) }
+                        }
+                        span class="edit-text" {
+                            span class="edit-label" { "List" }
+                            span class="edit-value" id="editor-list-name" { (list_name) }
+                        }
+                    }
+
+                    button type="button" class="edit-card edit-row" data-action="open-date-picker" data-target="start" id="editor-start-row" {
+                        span class="icon-chip" {
+                            (sym("event", false))
+                        }
+                        span class="edit-text" {
+                            span class="edit-label" { "Start date" }
+                            span class=(if has_start { "edit-value" } else { "edit-value muted" }) id="editor-start-value" { (start_value) }
+                        }
+                    }
+
+                    button type="button" class=(if due_overdue { "edit-card edit-row error" } else { "edit-card edit-row" }) data-action="open-date-picker" data-target="due" id="editor-due-row" {
+                        span class="icon-chip" {
+                            (sym("schedule", false))
+                        }
+                        span class="edit-text" {
+                            span class="edit-label" { "Due date" }
+                            span class=(if due_overdue { "edit-value error-text" } else if has_due { "edit-value" } else { "edit-value muted" }) id="editor-due-value" { (due_value) }
+                        }
+                    }
+
+                    div class="edit-card edit-card-padded" id="reminders-card" {
+                        div class="edit-label" { "Reminders" }
+                        div id="reminders-list" class="reminders-list" {
+                            @for row in reminder_rows { (row) }
+                        }
+                        button type="button" class="edit-inline-row" data-action="open-date-picker" data-target="reminder" {
+                            span class="icon-chip icon-chip-sm" {
+                                (sym("add_alarm", false))
+                            }
+                            span class="edit-value muted" { "Add reminder" }
+                        }
+                    }
+
+                    button type="button" class="edit-card edit-row" data-action="open-recurrence" {
+                        span class="icon-chip" {
+                            (sym("repeat", false))
+                        }
+                        span class="edit-text" {
+                            span class="edit-label" { "Repeat" }
+                            span class=(if has_recurrence { "edit-value" } else { "edit-value muted" }) id="editor-recurrence-value" { (repeat_value) }
+                        }
+                    }
+
+                    div class="edit-card edit-card-padded" {
+                        div class="edit-label" { "Tags" }
+                        div class="chips edit-tags-chips" id="editor-tags-chips" {
+                            @for chip in tag_chips { (chip) }
+                            button type="button" class="chip chip-add-tag" data-action="open-tag-picker" {
+                                (sym("add", false))
+                                span { "Add tag" }
+                            }
+                        }
+                    }
+
+                    div class="edit-card edit-card-padded" {
+                        div class="edit-label" { "Priority" }
+                        div class="priority-grid" {
+                            @for (value, label) in [(0, "None"), (1, "Low"), (2, "Medium"), (3, "High")] {
+                                (render_priority_button(value, label, priority))
+                            }
+                        }
+                    }
+
+                    div class="edit-card edit-card-padded" {
+                        label class="edit-label" for="editor-notes" { "Description" }
+                        textarea id="editor-notes" name="notes" class="notes-input" placeholder="Add description" rows="3" { (notes) }
+                    }
+
+                    button type="button" class="edit-card edit-row" data-action="add-subtask" id="add-subtask-btn" {
+                        span class="icon-chip" {
+                            (sym("subdirectory_arrow_right", false))
+                        }
+                        span class="edit-text" {
+                            span class="edit-label" { "Subtasks" }
+                            span class="edit-value muted" { "Add subtask" }
+                        }
+                    }
+
+                    div class="edit-card subtask-card" id="subtasks-card" hidden[subtasks.is_empty()] {
+                        div id="subtasks-list" {
+                            @for sub in &subtasks { (render_subtask_row(sub)) }
+                        }
+                    }
+                }
+            }
+        }
+        div class="editor-action-bar" {
+            div class="action-bar" {
+                button type="button" class="action-text-btn" data-action="toggle-complete-editor" id="editor-complete-btn" {
+                    span class="material-symbols-outlined" id="editor-complete-icon" aria-hidden="true" { (if completed { "radio_button_unchecked" } else { "check_circle" }) }
+                    span id="editor-complete-label" { (if completed { "Mark incomplete" } else { "Mark completed" }) }
+                }
+                div class="menu-anchor" {
+                    button type="button" class="icon-btn action-more" data-action="toggle-editor-menu" aria-label="More options" aria-haspopup="menu" {
+                        (sym("more_vert", false))
+                    }
+                    div class="dropdown-menu" id="editor-menu" role="menu" hidden {
+                        button type="button" class="dropdown-item" data-action="discard-changes" role="menuitem" { "Discard changes" }
+                        button type="button" class="dropdown-item" data-action="delete-task" role="menuitem" { "Delete task" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_modals(data: &PageData) -> Markup {
+    let selected_color_default = "#2196F3";
+
+    html! {
+        div class="modal-backdrop" id="modal-backdrop" hidden {
+            div class="modal-card" id="modal-date" hidden {
+                div class="modal-header" { h2 id="date-modal-title" { "Due date" } }
+                div class="modal-body" {
+                    div class="option-list" {
+                        button type="button" class="option-row" data-action="date-quick" data-offset="0" {
+                            (sym("today", false))
+                            span { "Today" }
+                        }
+                        button type="button" class="option-row" data-action="date-quick" data-offset="1" {
+                            (sym("schedule", false))
+                            span { "Tomorrow" }
+                        }
+                        button type="button" class="option-row" data-action="date-quick" data-offset="7" {
+                            (sym("next_week", false))
+                            span { "Next week" }
+                        }
+                        button type="button" class="option-row" id="date-modal-clear" data-action="date-quick" data-clear="true" {
+                            (sym("block", false))
+                            span { "No date" }
+                        }
+                    }
+                    div class="date-inputs" {
+                        label class="field-label" for="date-modal-date" { "Date" }
+                        input type="date" id="date-modal-date" class="text-input";
+                        label class="field-label" for="date-modal-time" { "Time" }
+                        input type="time" id="date-modal-time" class="text-input";
+                    }
+                }
+                div class="modal-footer" {
+                    button type="button" class="btn-text" data-close-modal { "Cancel" }
+                    button type="button" class="btn-filled" data-action="date-apply" { "Set" }
+                }
+            }
+
+            div class="modal-card" id="modal-list-picker" hidden {
+                div class="modal-header" {
+                    h2 { "List" }
+                    button type="button" class="icon-btn" data-close-modal aria-label="Close" { (sym("close", false)) }
+                }
+                div class="modal-body" {
+                    input type="text" id="list-picker-search" class="text-input picker-search" placeholder="Search lists" autocomplete="off" aria-label="Search lists";
+                    div class="picker-rows" id="list-picker-rows" {}
+                }
+                div class="modal-footer" {
+                    button type="button" class="btn-text" data-close-modal { "Cancel" }
+                }
+            }
+
+            div class="modal-card" id="modal-tag-picker" hidden {
+                div class="modal-header" {
+                    h2 { "Tags" }
+                    button type="button" class="icon-btn" data-close-modal aria-label="Close" { (sym("close", false)) }
+                }
+                div class="modal-body" {
+                    div class="picker-rows" id="tag-picker-rows" {}
+                }
+                div class="modal-footer" {
+                    button type="button" class="btn-filled" data-close-modal { "Done" }
+                }
+            }
+
+            div class="modal-card" id="modal-recurrence" hidden {
+                div class="modal-header" {
+                    h2 { "Repeat" }
+                    button type="button" class="icon-btn" data-close-modal aria-label="Close" { (sym("close", false)) }
+                }
+                div class="modal-body" {
+                    div class="option-list" id="recurrence-options" {
+                        @for (value, label) in [("", "Does not repeat"), ("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly"), ("yearly", "Yearly")] {
+                            button type="button" class="option-row" data-action="set-recurrence" data-value=(value) {
+                                (sym("repeat", false))
+                                span class="option-label" { (label) }
+                                span class="material-symbols-outlined option-check" aria-hidden="true" { "check" }
+                            }
+                        }
+                    }
+                }
+            }
+
+            div class="modal-card" id="modal-confirm" hidden {
+                div class="modal-header" { h2 id="confirm-title" { "Delete task?" } }
+                div class="modal-body" {
+                    p id="confirm-text" class="confirm-text" { "" }
+                }
+                div class="modal-footer" {
+                    button type="button" class="btn-text" data-close-modal { "Cancel" }
+                    button type="button" class="btn-filled btn-danger" id="confirm-accept" data-action="confirm-accept" { "Delete" }
+                }
+            }
+
+            div class="modal-card" id="modal-sort" hidden {
+                div class="modal-header" {
+                    h2 { "Sort" }
+                    button type="button" class="icon-btn" data-close-modal aria-label="Close" { (sym("close", false)) }
+                }
+                div class="modal-body" {
+                    div class="option-list" {
+                        @for (value, label, icon) in [
+                            ("due", "Due date", "schedule"),
+                            ("priority", "Priority", "flag"),
+                            ("title", "Title", "abc"),
+                            ("created", "Newest", "new_releases"),
+                        ] {
+                            (render_sort_option(data, value, label, icon))
+                        }
+                    }
+                }
+            }
+
+            div class="modal-card modal-card-wide" id="modal-settings" hidden {
+                div class="modal-header" {
+                    h2 { "Look and feel" }
+                    button type="button" class="icon-btn" data-close-modal aria-label="Close" { (sym("close", false)) }
+                }
+                div class="modal-body" {
+                    div class="settings-section-title" { "Theme" }
+                    div class="option-list" id="theme-options" {
+                        @for (value, label, icon) in [
+                            ("system", "System default", "brightness_auto"),
+                            ("light", "Light", "light_mode"),
+                            ("dark", "Dark", "dark_mode"),
+                        ] {
+                            (render_theme_option(value, label, icon))
+                        }
+                    }
+                    div class="settings-section-title" { "Theme color" }
+                    div class="color-grid" id="settings-colors" {
+                        @for (name, color) in PRESET_COLORS {
+                            (render_settings_swatch(name, color, *color == selected_color_default))
+                        }
+                    }
+                    div class="settings-about" {
+                        span class="settings-about-title" { "Tasks" }
+                        span class="settings-about-subtitle" { "Web UI in Rust, modeled on tasks.org" }
+                    }
+                }
+                div class="modal-footer" {
+                    button type="button" class="btn-filled" data-close-modal { "Close" }
+                }
+            }
+
+            div class="modal-card" id="modal-entity" hidden {
+                div class="modal-header" { h2 id="entity-modal-title" { "New list" } }
+                div class="modal-body" {
+                    label class="field-label" for="entity-name" { "Name" }
+                    input type="text" id="entity-name" class="text-input" placeholder="Name" autocomplete="off";
+                    div class="field-label" { "Color" }
+                    div class="color-grid" id="entity-colors" {
+                        @for (name, color) in PRESET_COLORS {
+                            button type="button" class="color-swatch" data-action="entity-color" data-color=(color) title=(name) aria-label=(name) style=(format!("--swatch: {color};")) {
+                                (sym("check", false))
+                            }
+                        }
+                    }
+                    div class="field-label" { "Icon" }
+                    div class="icon-grid" id="entity-icons" {
+                        @for icon in ENTITY_ICONS {
+                            button type="button" class="icon-choice" data-action="entity-icon" data-icon=(icon) title=(icon.replace('_', " ")) aria-label=(icon.replace('_', " ")) {
+                                (sym(icon, false))
+                            }
+                        }
+                    }
+                }
+                div class="modal-footer modal-footer-split" {
+                    button type="button" class="btn-text btn-danger-text" id="entity-delete" data-action="entity-delete" hidden { "Delete" }
+                    div class="modal-footer-right" {
+                        button type="button" class="btn-text" data-close-modal { "Cancel" }
+                        button type="button" class="btn-filled" data-action="entity-save" { "Save" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_priority_button(value: i64, label: &str, priority: i64) -> Markup {
+    let selected = priority == value;
+    let class = if selected {
+        format!("priority-btn priority-btn-{value} selected")
+    } else {
+        format!("priority-btn priority-btn-{value}")
+    };
+    let flag_class = if value > 0 {
+        format!("material-symbols-outlined flag-icon flag-{value} filled")
+    } else {
+        format!("material-symbols-outlined flag-icon flag-{value}")
+    };
+    html! {
+        button type="button" class=(class) data-action="set-priority" data-value=(value) aria-pressed=(if selected { "true" } else { "false" }) {
+            span class=(flag_class) aria-hidden="true" { "flag" }
+            span class="priority-label" { (label.to_uppercase()) }
+        }
+    }
+}
+
+fn render_subtask_row(sub: &Task) -> Markup {
+    let row_class = if sub.completed {
+        "subtask-row completed"
+    } else {
+        "subtask-row"
+    };
+    let icon = if sub.completed {
+        "check_circle"
+    } else {
+        "radio_button_unchecked"
+    };
+    let icon_class = if sub.completed {
+        format!("material-symbols-outlined check-icon priority-{} filled", sub.priority)
+    } else {
+        format!("material-symbols-outlined check-icon priority-{}", sub.priority)
+    };
+    html! {
+        div class=(row_class) data-id=(sub.id) data-completed=(if sub.completed { "true" } else { "false" }) {
+            button type="button" class="check-btn subtask-check" data-action="toggle-subtask-row" aria-label="Toggle subtask" {
+                span class=(icon_class) aria-hidden="true" { (icon) }
+            }
+            input class="subtask-input" type="text" value=(sub.title) placeholder="Subtask title" autocomplete="off" aria-label="Subtask title";
+            button type="button" class="icon-btn icon-btn-sm subtask-remove" data-action="remove-subtask-row" aria-label="Delete subtask" {
+                (sym("close", false))
+            }
+        }
+    }
+}
+
+fn render_sort_option(data: &PageData, value: &str, label: &str, icon: &str) -> Markup {
+    let href = build_url(
+        &data.view.raw(),
+        current_q(data),
+        data.query.task.as_deref(),
+        Some(value),
+    );
+    let class = if data.sort == value {
+        "option-row selected"
+    } else {
+        "option-row"
+    };
+    html! {
+        a class=(class) href=(href) {
+            (sym(icon, false))
+            span class="option-label" { (label) }
+            span class="material-symbols-outlined option-check" aria-hidden="true" { "check" }
+        }
+    }
+}
+
+fn render_theme_option(value: &str, label: &str, icon: &str) -> Markup {
+    html! {
+        button type="button" class="option-row theme-option" data-action="set-theme" data-theme-value=(value) {
+            (sym(icon, false))
+            span class="option-label" { (label) }
+            span class="material-symbols-outlined option-check" aria-hidden="true" { "check" }
+        }
+    }
+}
+
+fn render_settings_swatch(name: &str, color: &str, selected: bool) -> Markup {
+    let class = if selected {
+        "color-swatch selected"
+    } else {
+        "color-swatch"
+    };
+    html! {
+        button type="button" class=(class) data-action="set-color" data-color=(color) title=(name) aria-label=(name) style=(format!("--swatch: {color};")) {
+            (sym("check", false))
+        }
+    }
+}
