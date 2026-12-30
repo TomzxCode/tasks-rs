@@ -11,6 +11,16 @@ The application is built with Rust: Axum serves the routes, Maud renders the
 HTML, and rusqlite stores tasks in SQLite. A small amount of vanilla JavaScript
 handles navigation swaps, dialogs and editor state.
 
+## Screenshots
+
+![Tasks web UI in light theme](docs/screenshots/tasks-rs-light.png)
+
+| Dark theme | Settings |
+| --- | --- |
+| ![Tasks web UI in dark theme](docs/screenshots/tasks-rs-dark.png) | ![Look and feel settings dialog](docs/screenshots/tasks-rs-settings.png) |
+
+![Mobile layout](docs/screenshots/tasks-rs-mobile.png)
+
 ## Run
 
 ```bash
