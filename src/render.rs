@@ -1016,7 +1016,7 @@ fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &
     };
 
     html! {
-        div class=(classes) data-nav data-href=(href) data-task-id=(task.id) style=(style) tabindex="0" role="link" aria-label=(task.title.clone()) {
+        div class=(classes) data-nav data-href=(href) data-task-id=(task.id) data-recurring=(if recurring { "true" } else { "false" }) style=(style) tabindex="0" role="link" aria-label=(task.title.clone()) {
             button type="button" class="check-btn" data-action="toggle-task" data-id=(task.id) data-completed=(if task.completed { "true" } else { "false" }) aria-label=(check_label) {
                 span class=(format!("{check_class} priority-{}", task.priority)) aria-hidden="true" { (check_icon) }
             }

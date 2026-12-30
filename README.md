@@ -59,7 +59,8 @@ with the sample data.
   tasks), due labels, notes preview with Show more, subtask counts, place
   chips and tag chips.
 - Editor pane for title, list, start date, due date, reminders, repeat rule,
-  tags, priority, description and editable subtasks.
+  tags, priority, description and editable subtasks. Subtask additions, edits,
+  completion toggles and removals preview in the main list immediately.
 - Bottom floating toolbar with drawer, sort, search and add actions, plus a
   completion snackbar with Undo.
 - Search across all tasks and a drawer filter for lists, tags and places.

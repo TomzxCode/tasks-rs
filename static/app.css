@@ -2601,3 +2601,7 @@ a {
   flex: 1;
   min-width: 0;
 }
+
+.task-row[data-preview="true"] {
+  cursor: default;
+}

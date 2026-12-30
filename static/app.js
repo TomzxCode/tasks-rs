@@ -836,6 +836,7 @@
     const input = row.querySelector('.subtask-input');
     if (input) input.focus();
     row.scrollIntoView({ block: 'nearest' });
+    syncEditorSubtasksToMainView();
   }
 
   function toggleSubtaskRow(button) {
@@ -850,6 +851,7 @@
       const recurring = row.dataset.recurring === 'true';
       icon.textContent = completed ? 'check_circle' : recurring ? 'repeat' : 'radio_button_unchecked';
     }
+    syncEditorSubtasksToMainView();
   }
 
   function removeSubtaskRow(button) {
@@ -859,6 +861,237 @@
     const card = $('#subtasks-card');
     const list = $('#subtasks-list');
     if (card && list && list.children.length === 0) card.hidden = true;
+    syncEditorSubtasksToMainView();
+  }
+
+  function mainRowIndent(row) {
+    const value = parseInt(row.style.getPropertyValue('--indent') || '0', 10);
+    return Number.isFinite(value) ? value : 0;
+  }
+
+  function directChildRows(mainRow, parentIndent) {
+    const rows = [];
+    let element = mainRow.nextElementSibling;
+    while (element) {
+      if (element.classList.contains('task-row')) {
+        const indent = mainRowIndent(element);
+        if (indent <= parentIndent) break;
+        if (indent === parentIndent + 1) rows.push(element);
+      }
+      element = element.nextElementSibling;
+    }
+    return rows;
+  }
+
+  function nestedDescendantCount(row, rowIndent) {
+    let count = 0;
+    let element = row.nextElementSibling;
+    while (element) {
+      if (element.classList.contains('task-row')) {
+        const indent = mainRowIndent(element);
+        if (indent <= rowIndent) break;
+        count += 1;
+      }
+      element = element.nextElementSibling;
+    }
+    return count;
+  }
+
+  function removeRowSubtree(row, rowIndent) {
+    const toRemove = [row];
+    let element = row.nextElementSibling;
+    while (element) {
+      if (element.classList.contains('task-row')) {
+        const indent = mainRowIndent(element);
+        if (indent <= rowIndent) break;
+        toRemove.push(element);
+      }
+      element = element.nextElementSibling;
+    }
+    toRemove.forEach((item) => item.remove());
+  }
+
+  function subtaskDraftFromEditor() {
+    return $all('#subtasks-list .subtask-row')
+      .map((row) => {
+        const input = row.querySelector('.subtask-input');
+        return {
+          id: row.dataset.id ? Number(row.dataset.id) : null,
+          title: input ? input.value : '',
+          completed: row.dataset.completed === 'true',
+        };
+      })
+      .filter((subtask) => subtask.id !== null || subtask.title.trim() !== '');
+  }
+
+  function applyCheckIconToRow(row, completed) {
+    const icon = row.querySelector('.check-icon');
+    if (!icon) return;
+    const recurring = row.dataset.recurring === 'true';
+    icon.classList.toggle('filled', completed);
+    icon.textContent = completed
+      ? 'check_circle'
+      : recurring
+        ? 'repeat'
+        : 'radio_button_unchecked';
+  }
+
+  function makePreviewTaskRow(subtask, indent) {
+    const row = document.createElement('div');
+    row.className = 'task-row nested' + (subtask.completed ? ' completed' : '');
+    row.dataset.preview = 'true';
+    row.dataset.recurring = 'false';
+    row.style.setProperty('--indent', String(indent));
+    const check = document.createElement('span');
+    check.className = 'check-btn';
+    check.setAttribute('aria-hidden', 'true');
+    const icon = iconSpan(
+      subtask.completed ? 'check_circle' : 'radio_button_unchecked',
+      'check-icon priority-0',
+    );
+    if (subtask.completed) icon.classList.add('filled');
+    check.append(icon);
+    row.append(check);
+    const body = document.createElement('div');
+    body.className = 'task-row-body';
+    const titleLine = document.createElement('div');
+    titleLine.className = 'task-title-line';
+    const title = document.createElement('span');
+    title.className = 'task-title';
+    title.textContent = subtask.title;
+    titleLine.append(title);
+    body.append(titleLine);
+    row.append(body);
+    return row;
+  }
+
+  function updateMainSubtaskChip(mainRow, total, collapsed) {
+    const body = mainRow.querySelector('.task-row-body');
+    if (!body) return;
+    let chip = mainRow.querySelector('.subtask-chip');
+    if (total <= 0) {
+      if (chip) chip.remove();
+      const chips = body.querySelector('.chips');
+      if (chips && chips.children.length === 0) chips.remove();
+      return;
+    }
+    if (!chip) {
+      chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip chip-neutral subtask-chip';
+      chip.dataset.action = 'toggle-subtasks';
+      chip.dataset.id = mainRow.dataset.taskId || '';
+      chip.title = 'Toggle subtasks';
+      const icon = iconSpan(collapsed ? 'keyboard_arrow_down' : 'keyboard_arrow_up');
+      const count = document.createElement('span');
+      chip.append(icon, count);
+      let chips = body.querySelector('.chips');
+      if (!chips) {
+        chips = document.createElement('div');
+        chips.className = 'chips';
+        body.append(chips);
+      }
+      chips.prepend(chip);
+    }
+    const icon = chip.querySelector('.material-symbols-outlined');
+    if (icon) icon.textContent = collapsed ? 'keyboard_arrow_down' : 'keyboard_arrow_up';
+    let count = chip.querySelector('span:not(.material-symbols-outlined)');
+    if (!count) {
+      count = document.createElement('span');
+      chip.append(count);
+    }
+    count.textContent = String(total);
+  }
+
+  function initializeSubtaskPreviewBaseline() {
+    const form = getForm();
+    if (!form || form.dataset.new === 'true' || !form.dataset.id) return;
+    const mainRow = document.querySelector(
+      `.task-row[data-task-id="${form.dataset.id}"]`,
+    );
+    if (!mainRow || mainRow.dataset.baseSubtaskCount !== undefined) return;
+    const chip = mainRow.querySelector('.subtask-chip');
+    let chipCount = 0;
+    if (chip) {
+      const count = chip.querySelector('span:not(.material-symbols-outlined)');
+      chipCount = Number((count ? count.textContent : '0').trim()) || 0;
+    }
+    const existingDraft = $all('#subtasks-list .subtask-row').filter(
+      (row) => row.dataset.id,
+    ).length;
+    mainRow.dataset.baseSubtaskCount = String(chipCount);
+    mainRow.dataset.baseSubtaskDraft = String(existingDraft);
+  }
+
+  function syncEditorSubtasksToMainView() {
+    const form = getForm();
+    if (!form || form.dataset.new === 'true' || !form.dataset.id) return;
+    const mainRow = document.querySelector(
+      `.task-row[data-task-id="${form.dataset.id}"]`,
+    );
+    if (!mainRow) return;
+    initializeSubtaskPreviewBaseline();
+    const parentIndent = mainRowIndent(mainRow);
+    const draft = subtaskDraftFromEditor();
+    const chip = mainRow.querySelector('.subtask-chip');
+    const chipIcon = chip ? chip.querySelector('.material-symbols-outlined') : null;
+    const collapsed = Boolean(chipIcon && chipIcon.textContent.trim() === 'keyboard_arrow_down');
+
+    const existing = new Map();
+    for (const row of directChildRows(mainRow, parentIndent)) {
+      if (row.dataset.preview === 'true') {
+        removeRowSubtree(row, parentIndent + 1);
+      } else if (row.dataset.taskId) {
+        existing.set(Number(row.dataset.taskId), row);
+      }
+    }
+    const draftIds = new Set(
+      draft.filter((subtask) => subtask.id !== null).map((subtask) => subtask.id),
+    );
+    for (const [id, row] of Array.from(existing.entries())) {
+      if (!draftIds.has(id)) {
+        removeRowSubtree(row, parentIndent + 1);
+        existing.delete(id);
+      }
+    }
+    for (const subtask of draft) {
+      if (subtask.id === null) continue;
+      const row = existing.get(subtask.id);
+      if (!row) continue;
+      row.classList.toggle('completed', subtask.completed);
+      const title = row.querySelector('.task-title');
+      if (title) title.textContent = subtask.title;
+      applyCheckIconToRow(row, subtask.completed);
+    }
+
+    let total = draft.length;
+    if (collapsed) {
+      const baseCount = Number(mainRow.dataset.baseSubtaskCount || '0');
+      const baseDraft = Number(mainRow.dataset.baseSubtaskDraft || '0');
+      total = Math.max(0, baseCount + (draft.length - baseDraft));
+    } else {
+      for (const subtask of draft) {
+        if (subtask.id === null) continue;
+        const row = existing.get(subtask.id);
+        if (row) total += nestedDescendantCount(row, parentIndent + 1);
+      }
+      for (const subtask of draft) {
+        if (subtask.id !== null) continue;
+        let last = mainRow;
+        let element = mainRow.nextElementSibling;
+        while (element) {
+          if (element.classList.contains('task-row')) {
+            const indent = mainRowIndent(element);
+            if (indent <= parentIndent) break;
+            last = element;
+          }
+          element = element.nextElementSibling;
+        }
+        const preview = makePreviewTaskRow(subtask, parentIndent + 1);
+        last.insertAdjacentElement('afterend', preview);
+      }
+    }
+    updateMainSubtaskChip(mainRow, total, collapsed);
   }
 
   function editorPayload() {
@@ -2008,6 +2241,8 @@
       filterDrawer(target.value);
     } else if (target.id === 'list-picker-search') {
       renderListPicker(target.value);
+    } else if (target.matches && target.matches('#subtasks-list .subtask-input')) {
+      syncEditorSubtasksToMainView();
     }
   });
 
@@ -2115,6 +2350,7 @@
       applyNewTaskDefaults();
       refreshEditorDueDisplay();
       if ($('#reminders-list')) renderReminderRows(getReminders());
+      initializeSubtaskPreviewBaseline();
     }
     if (view === 'search') {
       const search = $('#search-input');
