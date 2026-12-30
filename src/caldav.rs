@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex as StdMutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
 use chrono::Local;
@@ -62,6 +64,344 @@ impl Auth {
     }
 }
 
+#[derive(Clone, Debug)]
+struct DigestChallenge {
+    realm: String,
+    nonce: String,
+    opaque: Option<String>,
+    qop: Vec<String>,
+    algorithm: String,
+    nc: u32,
+}
+
+struct AuthSession {
+    auth: Auth,
+    digest: StdMutex<Option<DigestChallenge>>,
+}
+
+impl AuthSession {
+    fn new(auth: Auth) -> Self {
+        Self {
+            auth,
+            digest: StdMutex::new(None),
+        }
+    }
+
+    fn update_challenge(&self, challenge: DigestChallenge) {
+        if let Ok(mut guard) = self.digest.lock() {
+            *guard = Some(challenge);
+        }
+    }
+
+    fn authorization(&self, method: &str, url: &str, body: Option<&str>) -> Option<String> {
+        let mut guard = self.digest.lock().ok()?;
+        let challenge = guard.as_mut()?;
+        challenge.authorization(method, url, body, &self.auth)
+    }
+}
+
+static CNONCE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn make_cnonce() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let counter = CNONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let seed = format!("{nanos}-{counter}-{}", std::process::id());
+    hash_hex("MD5", &seed).unwrap_or_else(|| format!("{nanos:x}{counter:x}"))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn md5_hex(input: &str) -> String {
+    use md5::{Digest, Md5};
+    let mut hasher = Md5::new();
+    hasher.update(input.as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+fn sha256_hex(input: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+fn hash_hex(algorithm: &str, input: &str) -> Option<String> {
+    let upper = algorithm.to_ascii_uppercase();
+    match upper.as_str() {
+        "MD5" => Some(md5_hex(input)),
+        "SHA-256" => Some(sha256_hex(input)),
+        _ => None,
+    }
+}
+
+fn quote_digest_value(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn parse_auth_params(input: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut params = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        while i < chars.len() && (chars[i] == ',' || chars[i].is_whitespace()) {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        let mut key = String::new();
+        while i < chars.len() && chars[i] != '=' && !chars[i].is_whitespace() && chars[i] != ',' {
+            key.push(chars[i]);
+            i += 1;
+        }
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() || chars[i] != '=' {
+            while i < chars.len() && chars[i] != ',' {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if i < chars.len() && chars[i] == '"' {
+            i += 1;
+            while i < chars.len() && chars[i] != '"' {
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    i += 1;
+                    value.push(chars[i]);
+                    i += 1;
+                } else {
+                    value.push(chars[i]);
+                    i += 1;
+                }
+            }
+            if i < chars.len() && chars[i] == '"' {
+                i += 1;
+            }
+        } else {
+            while i < chars.len() && chars[i] != ',' {
+                value.push(chars[i]);
+                i += 1;
+            }
+            value = value.trim().to_string();
+        }
+        if !key.is_empty() {
+            params.push((key.to_ascii_lowercase(), value));
+        }
+    }
+    params
+}
+
+fn parse_digest_challenge(header: &str) -> Option<DigestChallenge> {
+    let trimmed = header.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let digest_pos = if lower.starts_with("digest")
+        && trimmed
+            .as_bytes()
+            .get(6)
+            .map(|byte| byte.is_ascii_whitespace())
+            .unwrap_or(false)
+    {
+        Some(0)
+    } else {
+        lower
+            .find("digest ")
+            .filter(|pos| *pos > 0 && trimmed[..*pos].trim_end().ends_with(','))
+    };
+    let start = digest_pos? + "digest".len();
+    let rest = trimmed[start..].trim_start();
+    let params = parse_auth_params(rest);
+    let get = |name: &str| {
+        params
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    };
+    let nonce = get("nonce")?;
+    let realm = get("realm").unwrap_or_default();
+    let qop = get("qop")
+        .map(|value| {
+            value
+                .split(',')
+                .map(|part| part.trim().to_ascii_lowercase())
+                .filter(|part| !part.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let algorithm = get("algorithm").unwrap_or_else(|| "MD5".to_string());
+    Some(DigestChallenge {
+        realm,
+        nonce,
+        opaque: get("opaque"),
+        qop,
+        algorithm,
+        nc: 0,
+    })
+}
+
+fn digest_challenge_from_headers(headers: &reqwest::header::HeaderMap) -> Option<DigestChallenge> {
+    for value in headers.get_all(reqwest::header::WWW_AUTHENTICATE).iter() {
+        if let Ok(text) = value.to_str() {
+            if let Some(challenge) = parse_digest_challenge(text) {
+                return Some(challenge);
+            }
+        }
+    }
+    None
+}
+
+impl DigestChallenge {
+    fn authorization(
+        &mut self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        auth: &Auth,
+    ) -> Option<String> {
+        let parsed = Url::parse(url).ok()?;
+        let mut uri = parsed.path().to_string();
+        if uri.is_empty() {
+            uri.push('/');
+        }
+        if let Some(query) = parsed.query() {
+            uri.push('?');
+            uri.push_str(query);
+        }
+        let cnonce = make_cnonce();
+        self.authorization_with_cnonce(method, &uri, body, auth, &cnonce)
+    }
+
+    fn authorization_with_cnonce(
+        &mut self,
+        method: &str,
+        uri: &str,
+        body: Option<&str>,
+        auth: &Auth,
+        cnonce: &str,
+    ) -> Option<String> {
+        let alg_header = if self.algorithm.trim().is_empty() {
+            "MD5".to_string()
+        } else {
+            self.algorithm.trim().to_ascii_uppercase()
+        };
+        let base_alg = alg_header
+            .strip_suffix("-SESS")
+            .unwrap_or(alg_header.as_str())
+            .to_string();
+        let sess = alg_header.ends_with("-SESS");
+        let qop = if self.qop.is_empty() {
+            None
+        } else if self.qop.iter().any(|value| value == "auth") {
+            Some("auth")
+        } else if self.qop.iter().any(|value| value == "auth-int") {
+            Some("auth-int")
+        } else {
+            return None;
+        };
+        let mut ha1 = hash_hex(
+            &base_alg,
+            &format!("{}:{}:{}", auth.username, self.realm, auth.password),
+        )?;
+        if sess {
+            ha1 = hash_hex(&base_alg, &format!("{ha1}:{}:{cnonce}", self.nonce))?;
+        }
+        let ha2 = match qop {
+            Some("auth-int") => {
+                let body_hash = hash_hex(&base_alg, body.unwrap_or(""))?;
+                hash_hex(&base_alg, &format!("{method}:{uri}:{body_hash}"))?
+            }
+            _ => hash_hex(&base_alg, &format!("{method}:{uri}"))?,
+        };
+        let mut nc_value = None;
+        let response = match qop {
+            Some(qop) => {
+                self.nc = self.nc.wrapping_add(1);
+                let nc = format!("{:08x}", self.nc);
+                nc_value = Some(nc.clone());
+                hash_hex(
+                    &base_alg,
+                    &format!(
+                        "{ha1}:{}:{nc}:{cnonce}:{qop}:{ha2}",
+                        self.nonce
+                    ),
+                )?
+            }
+            None => hash_hex(&base_alg, &format!("{ha1}:{}:{ha2}", self.nonce))?,
+        };
+        let mut parts: Vec<String> = vec![
+            format!("username=\"{}\"", quote_digest_value(&auth.username)),
+            format!("realm=\"{}\"", quote_digest_value(&self.realm)),
+            format!("nonce=\"{}\"", quote_digest_value(&self.nonce)),
+            format!("uri=\"{}\"", quote_digest_value(uri)),
+            format!("response=\"{response}\""),
+        ];
+        if let Some(opaque) = &self.opaque {
+            parts.push(format!("opaque=\"{}\"", quote_digest_value(opaque)));
+        }
+        parts.push(format!("algorithm={alg_header}"));
+        if let Some(qop) = qop {
+            parts.push(format!("qop={qop}"));
+            if let Some(nc) = nc_value {
+                parts.push(format!("nc={nc}"));
+            }
+            parts.push(format!("cnonce=\"{}\"", quote_digest_value(cnonce)));
+        }
+        Some(format!("Digest {}", parts.join(", ")))
+    }
+}
+
+async fn send_authed(
+    client: &Client,
+    session: &AuthSession,
+    method_name: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Result<reqwest::Response, CalDavError> {
+    for attempt in 0..3 {
+        let mut builder = client.request(method(method_name), url);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        if let Some(body) = body {
+            builder = builder.body(body.to_string());
+        }
+        builder = match session.authorization(method_name, url, body) {
+            Some(value) => builder.header("Authorization", value),
+            None => builder.basic_auth(&session.auth.username, Some(&session.auth.password)),
+        };
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| CalDavError::Upstream(format!("CalDAV request failed: {error}")))?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED && attempt < 2 {
+            let challenge = digest_challenge_from_headers(response.headers());
+            if let Some(challenge) = challenge {
+                session.update_challenge(challenge);
+                continue;
+            }
+        }
+        return Ok(response);
+    }
+    Err(CalDavError::Unauthorized(
+        "CalDAV authentication failed. Check the username and password.".into(),
+    ))
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct DiscoveredCalendar {
     pub url: String,
@@ -109,9 +449,15 @@ fn build_client(allow_insecure: bool) -> Result<Client, CalDavError> {
 }
 
 fn status_error(status: reqwest::StatusCode, body: &str) -> CalDavError {
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+    if status == reqwest::StatusCode::UNAUTHORIZED {
         return CalDavError::Unauthorized(
             "CalDAV authentication failed. Check the username and password.".into(),
+        );
+    }
+    if status == reqwest::StatusCode::FORBIDDEN {
+        return CalDavError::Unauthorized(
+            "CalDAV server denied access. Check that the account has permission to use this URL."
+                .into(),
         );
     }
     let detail = body.trim();
@@ -127,20 +473,23 @@ fn status_error(status: reqwest::StatusCode, body: &str) -> CalDavError {
 
 async fn propfind(
     client: &Client,
-    auth: &Auth,
+    session: &AuthSession,
     url: &str,
     depth: &str,
     body: &str,
 ) -> Result<(String, Url), CalDavError> {
-    let response = client
-        .request(method("PROPFIND"), url)
-        .basic_auth(&auth.username, Some(&auth.password))
-        .header("Depth", depth)
-        .header("Content-Type", "application/xml; charset=utf-8")
-        .body(body.to_string())
-        .send()
-        .await
-        .map_err(|error| CalDavError::Upstream(format!("CalDAV request failed: {error}")))?;
+    let response = send_authed(
+        client,
+        session,
+        "PROPFIND",
+        url,
+        &[
+            ("Depth", depth),
+            ("Content-Type", "application/xml; charset=utf-8"),
+        ],
+        Some(body),
+    )
+    .await?;
     let status = response.status();
     let final_url = response.url().clone();
     let text = response.text().await.unwrap_or_default();
@@ -277,7 +626,7 @@ fn response_calendar(response: &roxmltree::Node<'_, '_>, base: &Url) -> Option<D
 
 async fn list_calendars(
     client: &Client,
-    auth: &Auth,
+    session: &AuthSession,
     home_url: &Url,
 ) -> Result<Vec<DiscoveredCalendar>, CalDavError> {
     let body = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -289,7 +638,7 @@ async fn list_calendars(
     <c:supported-calendar-component-set/>
   </d:prop>
 </d:propfind>"#;
-    let (xml, response_url) = propfind(client, auth, home_url.as_str(), "1", body).await?;
+    let (xml, response_url) = propfind(client, session, home_url.as_str(), "1", body).await?;
     let doc = Document::parse(&xml)
         .map_err(|error| CalDavError::Upstream(format!("Invalid CalDAV response: {error}")))?;
     let mut calendars = Vec::new();
@@ -308,7 +657,7 @@ async fn list_calendars(
 
 async fn discover_single_calendar(
     client: &Client,
-    auth: &Auth,
+    session: &AuthSession,
     url: &Url,
 ) -> Result<Option<DiscoveredCalendar>, CalDavError> {
     let body = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -320,7 +669,7 @@ async fn discover_single_calendar(
     <c:supported-calendar-component-set/>
   </d:prop>
 </d:propfind>"#;
-    let (xml, response_url) = propfind(client, auth, url.as_str(), "0", body).await?;
+    let (xml, response_url) = propfind(client, session, url.as_str(), "0", body).await?;
     let doc = Document::parse(&xml)
         .map_err(|error| CalDavError::Upstream(format!("Invalid CalDAV response: {error}")))?;
     for response in doc
@@ -336,9 +685,9 @@ async fn discover_single_calendar(
 
 async fn discover_calendars(
     client: &Client,
-    auth: &Auth,
+    session: &AuthSession,
 ) -> Result<Vec<DiscoveredCalendar>, CalDavError> {
-    let base = Url::parse(&auth.server_url)
+    let base = Url::parse(&session.auth.server_url)
         .map_err(|error| CalDavError::BadRequest(format!("Invalid server URL: {error}")))?;
     let base_href = base.as_str().to_string();
     let principal_body = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -348,7 +697,7 @@ async fn discover_calendars(
     <c:calendar-home-set/>
   </d:prop>
 </d:propfind>"#;
-    let (xml, root_url) = match propfind(client, auth, &base_href, "0", principal_body).await {
+    let (xml, root_url) = match propfind(client, session, &base_href, "0", principal_body).await {
         Ok(result) => result,
         Err(first_error) => {
             let Ok(well_known) = base.join("/.well-known/caldav") else {
@@ -357,7 +706,7 @@ async fn discover_calendars(
             if well_known.as_str() == base_href {
                 return Err(first_error);
             }
-            match propfind(client, auth, well_known.as_str(), "0", principal_body).await {
+            match propfind(client, session, well_known.as_str(), "0", principal_body).await {
                 Ok(result) => result,
                 Err(_) => return Err(first_error),
             }
@@ -377,7 +726,7 @@ async fn discover_calendars(
   <d:prop><c:calendar-home-set/></d:prop>
 </d:propfind>"#;
         let (home_xml, principal_final) =
-            propfind(client, auth, principal_url.as_str(), "0", home_body).await?;
+            propfind(client, session, principal_url.as_str(), "0", home_body).await?;
         let home_doc = Document::parse(&home_xml)
             .map_err(|error| CalDavError::Upstream(format!("Invalid CalDAV response: {error}")))?;
         if let Some(href) = href_for_property(&home_doc, "calendar-home-set") {
@@ -395,12 +744,12 @@ async fn discover_calendars(
         let path = format!("{}{}", home_url.path(), if separator { "/" } else { "" });
         home_url.set_path(&path);
     }
-    let mut calendars = list_calendars(client, auth, &home_url).await?;
+    let mut calendars = list_calendars(client, session, &home_url).await?;
     if calendars.is_empty() {
-        if let Some(single) = discover_single_calendar(client, auth, &root_url).await? {
+        if let Some(single) = discover_single_calendar(client, session, &root_url).await? {
             calendars.push(single);
         } else if root_url != base {
-            if let Some(single) = discover_single_calendar(client, auth, &base).await? {
+            if let Some(single) = discover_single_calendar(client, session, &base).await? {
                 calendars.push(single);
             }
         }
@@ -505,7 +854,7 @@ fn parse_multistatus_items(xml: &str, collection_url: &str) -> Result<Vec<Remote
 
 async fn fetch_remote_todos(
     client: &Client,
-    auth: &Auth,
+    session: &AuthSession,
     collection_url: &str,
 ) -> Result<Vec<RemoteTodo>, CalDavError> {
     let body = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -520,15 +869,18 @@ async fn fetch_remote_todos(
     </c:comp-filter>
   </c:filter>
 </c:calendar-query>"#;
-    let response = client
-        .request(method("REPORT"), collection_url)
-        .basic_auth(&auth.username, Some(&auth.password))
-        .header("Depth", "1")
-        .header("Content-Type", "application/xml; charset=utf-8")
-        .body(body.to_string())
-        .send()
-        .await
-        .map_err(|error| CalDavError::Upstream(format!("CalDAV report failed: {error}")))?;
+    let response = send_authed(
+        client,
+        session,
+        "REPORT",
+        collection_url,
+        &[
+            ("Depth", "1"),
+            ("Content-Type", "application/xml; charset=utf-8"),
+        ],
+        Some(body),
+    )
+    .await?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
@@ -546,27 +898,20 @@ enum PutOutcome {
 
 async fn put_todo(
     client: &Client,
-    auth: &Auth,
+    session: &AuthSession,
     url: &str,
     ics: &str,
     if_match: Option<&str>,
     if_none_match: bool,
 ) -> Result<PutOutcome, CalDavError> {
-    let mut request = client
-        .request(method("PUT"), url)
-        .basic_auth(&auth.username, Some(&auth.password))
-        .header("Content-Type", "text/calendar; charset=utf-8")
-        .body(ics.to_string());
+    let mut headers: Vec<(&str, &str)> = vec![("Content-Type", "text/calendar; charset=utf-8")];
     if let Some(etag) = if_match {
-        request = request.header("If-Match", etag);
+        headers.push(("If-Match", etag));
     }
     if if_none_match {
-        request = request.header("If-None-Match", "*");
+        headers.push(("If-None-Match", "*"));
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| CalDavError::Upstream(format!("CalDAV upload failed: {error}")))?;
+    let response = send_authed(client, session, "PUT", url, &headers, Some(ics)).await?;
     let status = response.status();
     if status.is_success() {
         let etag = response
@@ -591,13 +936,12 @@ async fn put_todo(
     )))
 }
 
-async fn delete_remote(client: &Client, auth: &Auth, url: &str) -> Result<(), CalDavError> {
-    let response = client
-        .request(method("DELETE"), url)
-        .basic_auth(&auth.username, Some(&auth.password))
-        .send()
-        .await
-        .map_err(|error| CalDavError::Upstream(format!("CalDAV delete failed: {error}")))?;
+async fn delete_remote(
+    client: &Client,
+    session: &AuthSession,
+    url: &str,
+) -> Result<(), CalDavError> {
+    let response = send_authed(client, session, "DELETE", url, &[], None).await?;
     let status = response.status();
     if status.is_success()
         || status == reqwest::StatusCode::NOT_FOUND
@@ -664,7 +1008,7 @@ pub async fn sync_list(state: &AppState, list_id: i64) -> Result<ListSyncResult,
             .ok_or_else(|| CalDavError::NotFound("CalDAV account not found".into()))?;
         (list, secret, collection)
     };
-    let auth = Auth::from_secret(&secret);
+    let session = AuthSession::new(Auth::from_secret(&secret));
     let client = build_client(secret.account.allow_insecure)?;
     let collection = if collection.ends_with('/') {
         collection
@@ -672,7 +1016,7 @@ pub async fn sync_list(state: &AppState, list_id: i64) -> Result<ListSyncResult,
         format!("{collection}/")
     };
 
-    let remote_items = match fetch_remote_todos(&client, &auth, &collection).await {
+    let remote_items = match fetch_remote_todos(&client, &session, &collection).await {
         Ok(items) => items,
         Err(error) => {
             set_error(state, list_id, Some(&error.message()));
@@ -706,7 +1050,7 @@ pub async fn sync_list(state: &AppState, list_id: i64) -> Result<ListSyncResult,
         let Some(href) = task.caldav_href.clone() else {
             continue;
         };
-        match delete_remote(&client, &auth, &href).await {
+        match delete_remote(&client, &session, &href).await {
             Ok(()) => {
                 let conn = state
                     .db
@@ -805,7 +1149,7 @@ pub async fn sync_list(state: &AppState, list_id: i64) -> Result<ListSyncResult,
                     ));
                     continue;
                 }
-                match put_todo(&client, &auth, &href, &ics, remote.etag.as_deref(), false).await {
+                match put_todo(&client, &session, &href, &ics, remote.etag.as_deref(), false).await {
                     Ok(PutOutcome::Ok(etag)) => {
                         let conn = state
                             .db
@@ -846,7 +1190,7 @@ pub async fn sync_list(state: &AppState, list_id: i64) -> Result<ListSyncResult,
                     continue;
                 }
             };
-            match put_todo(&client, &auth, &new_href, &ics, None, true).await {
+            match put_todo(&client, &session, &new_href, &ics, None, true).await {
                 Ok(PutOutcome::Ok(etag)) => {
                     let conn = state
                         .db
@@ -885,7 +1229,7 @@ pub async fn sync_list(state: &AppState, list_id: i64) -> Result<ListSyncResult,
                     continue;
                 }
             };
-            match put_todo(&client, &auth, &href, &ics, None, true).await {
+            match put_todo(&client, &session, &href, &ics, None, true).await {
                 Ok(PutOutcome::Ok(etag)) => {
                     let conn = state
                         .db
@@ -1085,7 +1429,8 @@ pub async fn connect_account(
         password: password.clone(),
     };
     let client = build_client(allow_insecure)?;
-    let calendars = discover_calendars(&client, &Auth::from_secret(&temp_secret)).await?;
+    let session = AuthSession::new(Auth::from_secret(&temp_secret));
+    let calendars = discover_calendars(&client, &session).await?;
 
     let (account, lists) = {
         let conn = state
@@ -1161,4 +1506,62 @@ pub async fn connect_account(
         lists: refreshed_lists,
         sync,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_baikal_digest_challenge() {
+        let header = r#"Digest realm="BaikalDAV",qop="auth",nonce="6b3496cc026d9",opaque="d66d5f0524036afcb61420e358f990ce""#;
+        let challenge = parse_digest_challenge(header).expect("challenge");
+        assert_eq!(challenge.realm, "BaikalDAV");
+        assert_eq!(challenge.nonce, "6b3496cc026d9");
+        assert_eq!(
+            challenge.opaque.as_deref(),
+            Some("d66d5f0524036afcb61420e358f990ce")
+        );
+        assert_eq!(challenge.qop, vec!["auth"]);
+        assert_eq!(challenge.algorithm, "MD5");
+    }
+
+    #[test]
+    fn digest_response_matches_rfc2617_example() {
+        let mut challenge = DigestChallenge {
+            realm: "testrealm@host.com".into(),
+            nonce: "dcd98b7102dd2f0e8b11d0f600bfb0c093".into(),
+            opaque: Some("5ccc069c403ebaf9f0171e9517f40e41".into()),
+            qop: vec!["auth".into(), "auth-int".into()],
+            algorithm: "MD5".into(),
+            nc: 0,
+        };
+        let auth = Auth {
+            server_url: "http://example.test/".into(),
+            username: "Mufasa".into(),
+            password: "Circle Of Life".into(),
+        };
+        let header = challenge
+            .authorization_with_cnonce("GET", "/dir/index.html", None, &auth, "0a4f113b")
+            .expect("digest header");
+        assert!(header.starts_with("Digest "));
+        assert!(header.contains("username=\"Mufasa\""), "{header}");
+        assert!(header.contains("realm=\"testrealm@host.com\""), "{header}");
+        assert!(header.contains("uri=\"/dir/index.html\""), "{header}");
+        assert!(header.contains("qop=auth"), "{header}");
+        assert!(header.contains("nc=00000001"), "{header}");
+        assert!(header.contains("cnonce=\"0a4f113b\""), "{header}");
+        assert!(
+            header.contains("response=\"6629fae49393a05397450978507c4ef1\""),
+            "{header}"
+        );
+        assert!(
+            header.contains("opaque=\"5ccc069c403ebaf9f0171e9517f40e41\""),
+            "{header}"
+        );
+        let second = challenge
+            .authorization_with_cnonce("GET", "/dir/index.html", None, &auth, "0a4f113b")
+            .expect("second digest header");
+        assert!(second.contains("nc=00000002"), "{second}");
+    }
 }

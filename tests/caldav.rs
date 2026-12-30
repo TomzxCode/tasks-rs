@@ -30,12 +30,21 @@ struct MockData {
 #[derive(Clone)]
 struct MockState {
     inner: Arc<Mutex<MockData>>,
+    require_digest: bool,
 }
 
 impl MockState {
     fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(MockData::default())),
+            require_digest: false,
+        }
+    }
+
+    fn new_digest() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(MockData::default())),
+            require_digest: true,
         }
     }
 
@@ -122,7 +131,25 @@ async fn mock_handler(State(state): State<MockState>, request: Request<Body>) ->
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
-    if auth != AUTH_HEADER {
+    if state.require_digest {
+        let accepted = auth.starts_with("Digest ")
+            && auth.contains("username=\"alice\"")
+            && auth.contains("realm=\"TestDAV\"")
+            && auth.contains("nonce=\"simplenonce\"")
+            && auth.contains("opaque=\"simpleopaque\"")
+            && auth.contains("qop=auth")
+            && auth.contains("response=\"");
+        if !accepted {
+            return Response::builder()
+                .status(StatusCode::UNAUTHORIZED)
+                .header(
+                    header::WWW_AUTHENTICATE,
+                    "Digest realm=\"TestDAV\", qop=\"auth\", nonce=\"simplenonce\", opaque=\"simpleopaque\"",
+                )
+                .body(Body::empty())
+                .unwrap();
+        }
+    } else if auth != AUTH_HEADER {
         return Response::builder()
             .status(StatusCode::UNAUTHORIZED)
             .header(header::WWW_AUTHENTICATE, "Basic realm=\"CalDAV\"")
@@ -795,4 +822,83 @@ async fn caldav_conflict_keeps_server_version_and_reports_it() {
     assert_eq!(stats["errors"].as_array().unwrap().len(), 0, "{body}");
     let (_, page) = send(&router, Method::GET, &format!("/?view=list-{list_id}"), None).await;
     assert!(!page.contains("drawer-sync-error"));
+}
+
+#[tokio::test]
+async fn caldav_connects_to_digest_only_server() {
+    let mock = MockState::new_digest();
+    mock.add_item(
+        "remote-1.ics",
+        &remote_ics("remote-digest", "Digest task"),
+        "\"etag-1\"",
+    );
+    let server_url = spawn_mock(mock.clone()).await;
+    let state = AppState::in_memory().expect("app state");
+    let router = app(state.clone());
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/api/caldav/accounts",
+        Some(json!({
+            "name": "Digest server",
+            "server_url": server_url,
+            "username": "alice",
+            "password": "secret"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let connected = parse(&body);
+    assert_eq!(connected["sync"]["created"], 1, "{body}");
+    assert_eq!(connected["sync"]["errors"].as_array().unwrap().len(), 0);
+    let list_id = connected["lists"][0]["id"].as_i64().unwrap();
+    let (status, body) = send(&router, Method::POST, "/api/caldav/sync", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stats = parse(&body);
+    assert_eq!(stats["errors"].as_array().unwrap().len(), 0, "{body}");
+
+    let (_, page) = send(&router, Method::GET, &format!("/?view=list-{list_id}"), None).await;
+    assert!(page.contains("Digest task"));
+
+    // A local edit also goes through Digest auth.
+    let task_id = {
+        let conn = state.db.lock().unwrap();
+        db::all_tasks(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|task| task.title == "Digest task")
+            .unwrap()
+            .id
+    };
+    let (status, body) = send(
+        &router,
+        Method::PUT,
+        &format!("/api/tasks/{task_id}"),
+        Some(json!({
+            "list_id": list_id,
+            "title": "Digest task edited",
+            "notes": "",
+            "due_date": null,
+            "due_time": null,
+            "start_date": null,
+            "priority": 0,
+            "completed": false,
+            "recurrence": null,
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(&router, Method::POST, "/api/caldav/sync", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stats = parse(&body);
+    assert_eq!(stats["errors"].as_array().unwrap().len(), 0, "{body}");
+    assert!(mock
+        .item("remote-1.ics")
+        .unwrap()
+        .ics
+        .contains("SUMMARY:Digest task edited"));
 }

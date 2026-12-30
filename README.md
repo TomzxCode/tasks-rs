@@ -54,9 +54,13 @@ with the sample data.
 
 Enter the CalDAV server URL, username and password in the Add CalDAV account
 dialog. Common URLs are `https://cloud.example.com/remote.php/dav/` for
-Nextcloud and `https://host/radicale/username/` for Radicale. Servers that
-publish `/.well-known/caldav` are also supported. Use the self-signed
-certificate option when the server certificate is not trusted by the system.
+Nextcloud, `https://dav.example.com/dav.php/` for Baikal and
+`https://host/radicale/username/` for Radicale. Servers that publish
+`/.well-known/caldav` are also supported. HTTP Basic and Digest authentication
+are supported, including MD5, SHA-256 and `-sess` variants, so servers
+configured for Digest-only access such as Baikal work without extra setup. Use
+the self-signed certificate option when the server certificate is not trusted
+by the system.
 
 On connect, the app discovers calendars with VTODO support and creates a list
 for each one. Sync works as follows:
