@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::NaiveDate;
-use maud::{html, Markup, PreEscaped, DOCTYPE};
+use maud::{html, Html, DOCTYPE};
 use rusqlite::Connection;
 use serde::Deserialize;
 
@@ -118,7 +118,7 @@ const INTERVAL_OPTIONS: &[(u64, &str)] = &[
     (86400, "1 day"),
 ];
 
-pub fn sym(name: &str, filled: bool) -> Markup {
+pub fn sym(name: &str, filled: bool) -> Html {
     let class = if filled {
         "material-symbols-outlined filled"
     } else {
@@ -233,7 +233,7 @@ fn find_place<'a>(data: &'a PageData, id: i64) -> Option<&'a Place> {
     data.places.iter().find(|item| item.id == id)
 }
 
-fn render_app(data: &PageData) -> Markup {
+fn render_app(data: &PageData) -> Html {
     let bootstrap = serde_json::json!({
         "lists": data.lists,
         "tags": data.tags,
@@ -296,7 +296,7 @@ fn render_app(data: &PageData) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 meta name="color-scheme" content="light dark";
                 title { "Tasks" }
-                script { (PreEscaped(THEME_BOOT_SCRIPT)) }
+                script { (Html::from_already_escaped_const(THEME_BOOT_SCRIPT)) }
                 link rel="stylesheet" href="/static/app.css";
             }
             body {
@@ -306,7 +306,7 @@ fn render_app(data: &PageData) -> Markup {
                         span id="snackbar-text" {}
                         button type="button" class="snackbar-action" id="snackbar-action" data-action="snackbar-action" { "Undo" }
                     }
-                    script id="app-data" type="application/json" { (PreEscaped(bootstrap)) }
+                    script id="app-data" type="application/json" { (Html::from_already_escaped(bootstrap)) }
                     (render_modals(data))
                 }
                 script src="/static/app.js" {}
@@ -327,9 +327,9 @@ const THEME_BOOT_SCRIPT: &str = r#"
 })();
 "#;
 
-fn render_sidebar(data: &PageData) -> Markup {
+fn render_sidebar(data: &PageData) -> Html {
     let sort = data.sort.as_str();
-    let mut filter_rows: Vec<Markup> = Vec::new();
+    let mut filter_rows: Vec<Html> = Vec::new();
     let filters = [
         ("Today", "today", View::Today, data.counts.today),
         ("Upcoming", "schedule", View::Upcoming, data.counts.upcoming),
@@ -348,7 +348,7 @@ fn render_sidebar(data: &PageData) -> Markup {
         ));
     }
 
-    let mut tag_rows: Vec<Markup> = Vec::new();
+    let mut tag_rows: Vec<Html> = Vec::new();
     let mut tags_sorted: Vec<&Tag> = data.tags.iter().collect();
     tags_sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     for tag in tags_sorted {
@@ -365,7 +365,7 @@ fn render_sidebar(data: &PageData) -> Markup {
         ));
     }
 
-    let mut place_rows: Vec<Markup> = Vec::new();
+    let mut place_rows: Vec<Html> = Vec::new();
     let mut places_sorted: Vec<&Place> = data.places.iter().collect();
     places_sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     for place in places_sorted {
@@ -382,7 +382,7 @@ fn render_sidebar(data: &PageData) -> Markup {
         ));
     }
 
-    let mut list_rows: Vec<Markup> = Vec::new();
+    let mut list_rows: Vec<Html> = Vec::new();
     for list in &data.lists {
         let view = View::List(list.id);
         let count = *data.counts.lists.get(&list.id).unwrap_or(&0);
@@ -440,8 +440,8 @@ fn render_drawer_group(
     group: &str,
     title: &str,
     add: Option<(&str, &str)>,
-    rows: &[Markup],
-) -> Markup {
+    rows: &[Html],
+) -> Html {
     html! {
         div class="drawer-group" data-group=(group) {
             div class="drawer-row drawer-header" {
@@ -470,7 +470,7 @@ fn render_drawer_link(
     count: i64,
     selected: bool,
     sync_error: Option<&str>,
-) -> Markup {
+) -> Html {
     let class = if selected {
         "drawer-row drawer-filter-item selected"
     } else {
@@ -493,7 +493,7 @@ fn render_drawer_link(
     }
 }
 
-fn render_list_pane(data: &PageData) -> Markup {
+fn render_list_pane(data: &PageData) -> Html {
     let title = data.view.title(&data.lists, &data.tags, &data.places);
     let search_query = data.query.q.clone().unwrap_or_default();
 
@@ -544,7 +544,7 @@ fn render_list_pane(data: &PageData) -> Markup {
     }
 }
 
-fn render_search_hint() -> Markup {
+fn render_search_hint() -> Html {
     html! {
         div class="empty-state" {
             span class="material-symbols-outlined empty-icon" aria-hidden="true" { "search" }
@@ -554,7 +554,7 @@ fn render_search_hint() -> Markup {
     }
 }
 
-fn render_empty_state(view: &View, q: &str) -> Markup {
+fn render_empty_state(view: &View, q: &str) -> Html {
     let (icon, title, subtitle) = if *view == View::Search {
         (
             "search_off",
@@ -757,7 +757,7 @@ fn top_level_matches(data: &PageData, children: &HashMap<i64, Vec<Task>>, q: &st
     result
 }
 
-fn render_section(label: &str, key: &str, rows: &[Markup], overdue_style: bool) -> Markup {
+fn render_section(label: &str, key: &str, rows: &[Html], overdue_style: bool) -> Html {
     let header_class = if overdue_style {
         "section-header overdue"
     } else {
@@ -784,13 +784,13 @@ fn render_grouped_tasks(
     group_asc: bool,
     sort_mode: &str,
     sort_asc: bool,
-) -> Markup {
+) -> Html {
     if tasks.is_empty() {
         return html! {};
     }
     sort_tasks_by(tasks, sort_mode, sort_asc, &data.list_names);
     if group_mode == "none" {
-        let rows: Vec<Markup> = tasks
+        let rows: Vec<Html> = tasks
             .iter()
             .map(|task| render_task_tree(task, 0, children, data))
             .collect();
@@ -819,7 +819,7 @@ fn render_grouped_tasks(
     let mut sections = Vec::new();
     for (bucket_key, label, mut bucket_tasks) in buckets {
         sort_tasks_by(&mut bucket_tasks, sort_mode, sort_asc, &data.list_names);
-        let rows: Vec<Markup> = bucket_tasks
+        let rows: Vec<Html> = bucket_tasks
             .iter()
             .map(|task| render_task_tree(task, 0, children, data))
             .collect();
@@ -833,7 +833,7 @@ fn render_grouped_tasks(
     }
 }
 
-fn render_task_content(data: &PageData, query: &str) -> Markup {
+fn render_task_content(data: &PageData, query: &str) -> Html {
     let settings = &data.sort_settings;
     let children = build_children(&data.tasks, settings, &data.list_names, data.today);
     let top = top_level_matches(data, &children, query);
@@ -847,7 +847,7 @@ fn render_task_content(data: &PageData, query: &str) -> Markup {
     if completed_bottom {
         let (mut active, mut completed): (Vec<Task>, Vec<Task>) =
             top.into_iter().partition(|task| !task.completed);
-        let mut parts: Vec<Markup> = Vec::new();
+        let mut parts: Vec<Html> = Vec::new();
         if !active.is_empty() {
             parts.push(render_grouped_tasks(
                 data,
@@ -866,7 +866,7 @@ fn render_task_content(data: &PageData, query: &str) -> Markup {
                 settings.completed_asc,
                 &data.list_names,
             );
-            let rows: Vec<Markup> = completed
+            let rows: Vec<Html> = completed
                 .iter()
                 .map(|task| render_task_tree(task, 0, &children, data))
                 .collect();
@@ -901,7 +901,7 @@ fn render_task_tree(
     indent: usize,
     children: &HashMap<i64, Vec<Task>>,
     data: &PageData,
-) -> Markup {
+) -> Html {
     let total = descendants_count(task.id, children);
     let rows = html! {
         (render_task_row(task, indent, total, data))
@@ -916,7 +916,7 @@ fn render_task_tree(
     rows
 }
 
-fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &PageData) -> Markup {
+fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &PageData) -> Html {
     let href = task_url(data, task.id);
     let mut classes = String::from("task-row");
     if task.completed {
@@ -938,7 +938,7 @@ fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &
             .unwrap_or(false)
     });
 
-    let mut chips: Vec<Markup> = Vec::new();
+    let mut chips: Vec<Html> = Vec::new();
     if total_descendants > 0 {
         let icon = if task.collapsed {
             "keyboard_arrow_down"
@@ -1049,7 +1049,7 @@ fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &
     }
 }
 
-fn render_editor_pane(data: &PageData, editor: Option<Option<&Task>>) -> Markup {
+fn render_editor_pane(data: &PageData, editor: Option<Option<&Task>>) -> Html {
     match editor {
         None => html! {
             section class="editor-pane" aria-label="Task details" {
@@ -1064,7 +1064,7 @@ fn render_editor_pane(data: &PageData, editor: Option<Option<&Task>>) -> Markup 
     }
 }
 
-fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
+fn render_editor(data: &PageData, task: Option<&Task>) -> Html {
     let is_new = task.is_none();
     let default_list_id = data
         .lists
@@ -1160,7 +1160,7 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
         || normalize_start_relative(start_relative.as_deref()).is_some();
     let has_recurrence = recurrence.as_deref().is_some_and(|v| !v.is_empty());
 
-    let mut tag_chips: Vec<Markup> = Vec::new();
+    let mut tag_chips: Vec<Html> = Vec::new();
     for tag in &task_tags {
         let style = format!(
             "--chip-bg: {}; --chip-fg: {};",
@@ -1178,7 +1178,7 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
         });
     }
 
-    let mut reminder_rows: Vec<Markup> = Vec::new();
+    let mut reminder_rows: Vec<Html> = Vec::new();
     for (index, reminder) in reminders.iter().enumerate() {
         reminder_rows.push(html! {
             div class="reminder-row" {
@@ -1330,7 +1330,7 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
     }
 }
 
-fn render_modals(data: &PageData) -> Markup {
+fn render_modals(data: &PageData) -> Html {
     html! {
         div class="modal-backdrop" id="modal-backdrop" hidden {
             div class="modal-card date-sheet" id="modal-date" hidden {
@@ -1618,7 +1618,7 @@ fn render_modals(data: &PageData) -> Markup {
     }
 }
 
-fn render_priority_button(value: i64, label: &str, priority: i64) -> Markup {
+fn render_priority_button(value: i64, label: &str, priority: i64) -> Html {
     let selected = priority == value;
     let class = if selected {
         format!("priority-btn priority-btn-{value} selected")
@@ -1638,7 +1638,7 @@ fn render_priority_button(value: i64, label: &str, priority: i64) -> Markup {
     }
 }
 
-fn render_subtask_row(sub: &Task) -> Markup {
+fn render_subtask_row(sub: &Task) -> Html {
     let row_class = if sub.completed {
         "subtask-row completed"
     } else {
@@ -1670,7 +1670,7 @@ fn render_subtask_row(sub: &Task) -> Markup {
     }
 }
 
-fn render_theme_option(value: &str, label: &str, icon: &str) -> Markup {
+fn render_theme_option(value: &str, label: &str, icon: &str) -> Html {
     html! {
         button type="button" class="option-row theme-option" data-action="set-theme" data-theme-value=(value) {
             (sym(icon, false))
@@ -1680,7 +1680,7 @@ fn render_theme_option(value: &str, label: &str, icon: &str) -> Markup {
     }
 }
 
-fn render_settings_swatch(name: &str, color: &str, selected: bool) -> Markup {
+fn render_settings_swatch(name: &str, color: &str, selected: bool) -> Html {
     let class = if selected {
         "color-swatch selected"
     } else {
@@ -1718,7 +1718,7 @@ fn render_settings_nav_item(
     icon: &str,
     title: &str,
     summary: &str,
-) -> Markup {
+) -> Html {
     let class = if current == section {
         "settings-row selected"
     } else {
@@ -1736,7 +1736,7 @@ fn render_settings_nav_item(
     }
 }
 
-fn render_settings_nav(data: &PageData, section: &str) -> Markup {
+fn render_settings_nav(data: &PageData, section: &str) -> Html {
     let back = back_from_settings_url(data);
     html! {
         aside class="settings-nav" {
@@ -1795,7 +1795,7 @@ fn setting_switch(
     summary: &str,
     key: &str,
     default_on: bool,
-) -> Markup {
+) -> Html {
     html! {
         label class="settings-row settings-switch" {
             span class="settings-row-icon" { (sym(icon, false)) }
@@ -1814,7 +1814,7 @@ fn setting_select(
     summary: &str,
     key: &str,
     options: &[(&str, &str)],
-) -> Markup {
+) -> Html {
     html! {
         label class="settings-row settings-select-row" {
             span class="settings-row-icon" { (sym(icon, false)) }
@@ -1831,7 +1831,7 @@ fn setting_select(
     }
 }
 
-fn render_settings_detail(data: &PageData, section: &str) -> Markup {
+fn render_settings_detail(data: &PageData, section: &str) -> Html {
     let back = if section == "home" {
         back_from_settings_url(data)
     } else {
@@ -2144,7 +2144,7 @@ fn render_sort_row(
     body: &str,
     ordering: Option<(&str, bool, bool)>,
     picker: &str,
-) -> Markup {
+) -> Html {
     html! {
         div class="sort-row" data-action="sort-open-picker" data-panel=(picker) role="button" tabindex="0" {
             span class="material-symbols-outlined sort-row-icon" aria-hidden="true" { (icon) }
@@ -2164,7 +2164,7 @@ fn render_sort_row(
     }
 }
 
-fn render_sort_switch(title: &str, field: &str, checked: bool) -> Markup {
+fn render_sort_switch(title: &str, field: &str, checked: bool) -> Html {
     html! {
         label class="sort-switch-row" {
             span class="sort-switch-label" { (title) }
@@ -2179,7 +2179,7 @@ fn render_sort_picker_panel(
     options: &[(&str, &str)],
     current: &str,
     field: &str,
-) -> Markup {
+) -> Html {
     html! {
         div class="sort-panel" data-sort-panel=(panel) hidden {
             div class="modal-header sort-header" {
@@ -2200,7 +2200,7 @@ fn render_sort_picker_panel(
     }
 }
 
-fn render_sort_drawer(data: &PageData) -> Markup {
+fn render_sort_drawer(data: &PageData) -> Html {
     let settings = &data.sort_settings;
     let searching = data.view == View::Search;
     let group_label = option_label(GROUP_OPTIONS, &settings.group);
