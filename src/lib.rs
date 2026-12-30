@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -15,6 +16,7 @@ pub mod db;
 pub mod ical;
 pub mod models;
 pub mod render;
+pub mod sync;
 pub mod view;
 
 use render::PageQuery;
@@ -22,17 +24,35 @@ use render::PageQuery;
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Mutex<Connection>>,
+    revision: Arc<AtomicU64>,
+    pub(crate) sync_coord: Arc<sync::SyncCoordinator>,
 }
 
 impl AppState {
     pub fn new(conn: Connection) -> Self {
         Self {
             db: Arc::new(Mutex::new(conn)),
+            revision: Arc::new(AtomicU64::new(0)),
+            sync_coord: Arc::new(sync::SyncCoordinator::new()),
         }
     }
 
     pub fn in_memory() -> rusqlite::Result<Self> {
         Ok(Self::new(db::open(":memory:")?))
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    pub fn bump_revision(&self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Queues a debounced sync for the list containing a changed task.
+    /// Local lists are filtered out by the worker.
+    pub fn request_sync(&self, list_id: i64) {
+        self.sync_coord.request(list_id);
     }
 }
 
@@ -54,7 +74,7 @@ async fn index(State(state): State<AppState>, Query(query): Query<PageQuery>) ->
             return (StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned").into_response()
         }
     };
-    match render::render_page(&conn, &query) {
+    match render::render_page(&conn, &query, state.revision()) {
         Ok(html) => (
             [(CONTENT_TYPE, "text/html; charset=utf-8")],
             html,

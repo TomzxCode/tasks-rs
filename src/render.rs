@@ -35,6 +35,7 @@ pub struct PageData {
     pub query: PageQuery,
     pub sort: String,
     pub counts: Counts,
+    pub revision: u64,
 }
 
 pub const PRESET_COLORS: &[(&str, &str)] = &[
@@ -110,7 +111,11 @@ pub fn sym(name: &str, filled: bool) -> Markup {
     html! { span class=(class) aria-hidden="true" { (name) } }
 }
 
-pub fn render_page(conn: &Connection, query: &PageQuery) -> rusqlite::Result<String> {
+pub fn render_page(
+    conn: &Connection,
+    query: &PageQuery,
+    revision: u64,
+) -> rusqlite::Result<String> {
     let lists = crate::db::all_lists(conn)?;
     let tags = crate::db::all_tags(conn)?;
     let places = crate::db::all_places(conn)?;
@@ -136,6 +141,7 @@ pub fn render_page(conn: &Connection, query: &PageQuery) -> rusqlite::Result<Str
         query: query.clone(),
         sort,
         counts,
+        revision,
     };
     Ok(render_app(&data).into_string())
 }
@@ -207,6 +213,7 @@ fn render_app(data: &PageData) -> Markup {
         "places": data.places,
         "accounts": data.accounts,
         "today": data.today.format("%Y-%m-%d").to_string(),
+        "revision": data.revision,
     })
     .to_string()
     .replace("</", "<\\/");

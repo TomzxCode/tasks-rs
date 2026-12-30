@@ -1,7 +1,7 @@
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde_json::json;
 
@@ -68,17 +68,21 @@ pub fn api_router() -> Router<AppState> {
         .route("/caldav/accounts", post(connect_caldav_account))
         .route("/caldav/accounts/{id}", delete(delete_caldav_account_handler))
         .route("/caldav/sync", post(sync_caldav))
+        .route("/caldav/status", get(caldav_status))
 }
 
 async fn create_task(
     State(state): State<AppState>,
     Json(input): Json<TaskInput>,
 ) -> Result<(StatusCode, Json<Task>), ApiError> {
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| ApiError::internal("database lock poisoned"))?;
-    let task = db::create_task(&conn, &input)?;
+    let task = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| ApiError::internal("database lock poisoned"))?;
+        db::create_task(&conn, &input)?
+    };
+    state.request_sync(task.list_id);
     Ok((StatusCode::CREATED, Json(task)))
 }
 
@@ -87,12 +91,18 @@ async fn update_task(
     Path(id): Path<i64>,
     Json(input): Json<TaskInput>,
 ) -> Result<Json<Task>, ApiError> {
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| ApiError::internal("database lock poisoned"))?;
-    match db::update_task(&conn, id, &input)? {
-        Some(task) => Ok(Json(task)),
+    let task = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| ApiError::internal("database lock poisoned"))?;
+        db::update_task(&conn, id, &input)?
+    };
+    match task {
+        Some(task) => {
+            state.request_sync(task.list_id);
+            Ok(Json(task))
+        }
         None => Err(ApiError::not_found("Task not found")),
     }
 }
@@ -101,30 +111,42 @@ async fn delete_task_handler(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| ApiError::internal("database lock poisoned"))?;
-    if db::delete_task(&conn, id)? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::not_found("Task not found"))
-    }
+    let list_id = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| ApiError::internal("database lock poisoned"))?;
+        let Some(task) = db::get_task(&conn, id)? else {
+            return Err(ApiError::not_found("Task not found"));
+        };
+        if !db::delete_task(&conn, id)? {
+            return Err(ApiError::not_found("Task not found"));
+        }
+        task.list_id
+    };
+    state.request_sync(list_id);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn toggle_task(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| ApiError::internal("database lock poisoned"))?;
-    match db::toggle_completed(&conn, id)? {
-        Some(task) => Ok(Json(json!({
-            "id": task.id,
-            "completed": task.completed,
-        }))),
+    let task = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| ApiError::internal("database lock poisoned"))?;
+        db::toggle_completed(&conn, id)?
+    };
+    match task {
+        Some(task) => {
+            state.request_sync(task.list_id);
+            Ok(Json(json!({
+                "id": task.id,
+                "completed": task.completed,
+            })))
+        }
         None => Err(ApiError::not_found("Task not found")),
     }
 }
@@ -301,4 +323,8 @@ async fn delete_caldav_account_handler(
 async fn sync_caldav(State(state): State<AppState>) -> Json<SyncStats> {
     let stats = caldav::sync_all_lists(&state).await;
     Json(stats)
+}
+
+async fn caldav_status(State(state): State<AppState>) -> Json<crate::sync::SyncStatusResponse> {
+    Json(crate::sync::status(&state))
 }

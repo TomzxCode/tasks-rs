@@ -902,3 +902,204 @@ async fn caldav_connects_to_digest_only_server() {
         .ics
         .contains("SUMMARY:Digest task edited"));
 }
+
+async fn wait_until<F>(mut condition: F, timeout: std::time::Duration) -> bool
+where
+    F: FnMut() -> bool,
+{
+    let start = std::time::Instant::now();
+    loop {
+        if condition() {
+            return true;
+        }
+        if start.elapsed() >= timeout {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn caldav_auto_sync_pushes_changes_and_periodic_pull_imports_remote() {
+    let mock = MockState::new();
+    mock.add_item(
+        "initial.ics",
+        &remote_ics("initial", "Initial task"),
+        "\"etag-initial\"",
+    );
+    let server_url = spawn_mock(mock.clone()).await;
+    let state = AppState::in_memory().expect("app state");
+    let router = app(state.clone());
+
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/api/caldav/accounts",
+        Some(json!({
+            "server_url": server_url,
+            "username": "alice",
+            "password": "secret"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let connected = parse(&body);
+    let list_id = connected["lists"][0]["id"].as_i64().unwrap();
+
+    tasks_rs::sync::start_worker(
+        &state,
+        std::time::Duration::from_millis(150),
+        std::time::Duration::from_millis(40),
+    );
+
+    // A new task is pushed without calling the sync endpoint.
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/api/tasks",
+        Some(json!({
+            "list_id": list_id,
+            "title": "Auto pushed",
+            "notes": "",
+            "due_date": null,
+            "due_time": null,
+            "start_date": null,
+            "priority": 0,
+            "completed": false,
+            "recurrence": null,
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let new_id = parse(&body)["id"].as_i64().unwrap();
+    let mock_clone = mock.clone();
+    assert!(
+        wait_until(
+            || mock_clone
+                .item_names()
+                .iter()
+                .any(|name| mock_clone
+                    .item(name)
+                    .map(|item| item.ics.contains("SUMMARY:Auto pushed"))
+                    .unwrap_or(false)),
+            std::time::Duration::from_secs(3),
+        )
+        .await,
+        "auto sync did not push the new task"
+    );
+    assert!(
+        wait_until(
+            || {
+                let conn = state.db.lock().unwrap();
+                db::all_tasks(&conn)
+                    .unwrap()
+                    .into_iter()
+                    .find(|task| task.id == new_id)
+                    .and_then(|task| task.caldav_href)
+                    .is_some()
+            },
+            std::time::Duration::from_secs(3),
+        )
+        .await,
+        "local task was not linked after auto sync"
+    );
+
+    // Local edits are pushed automatically as well.
+    let (status, body) = send(
+        &router,
+        Method::PUT,
+        &format!("/api/tasks/{new_id}"),
+        Some(json!({
+            "list_id": list_id,
+            "title": "Auto pushed edited",
+            "notes": "",
+            "due_date": null,
+            "due_time": null,
+            "start_date": null,
+            "priority": 0,
+            "completed": false,
+            "recurrence": null,
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mock_clone = mock.clone();
+    assert!(
+        wait_until(
+            || mock_clone
+                .item_names()
+                .iter()
+                .any(|name| mock_clone
+                    .item(name)
+                    .map(|item| item.ics.contains("SUMMARY:Auto pushed edited"))
+                    .unwrap_or(false)),
+            std::time::Duration::from_secs(3),
+        )
+        .await,
+        "auto sync did not push the edit"
+    );
+
+    // Deletions are pushed automatically through the tombstone queue.
+    let (status, _) = send(
+        &router,
+        Method::DELETE,
+        &format!("/api/tasks/{new_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let mock_clone = mock.clone();
+    assert!(
+        wait_until(
+            || mock_clone.item_names() == vec!["initial.ics".to_string()],
+            std::time::Duration::from_secs(3),
+        )
+        .await,
+        "auto sync did not delete the remote resource"
+    );
+
+    // Periodic pull imports remote changes and bumps the revision.
+    let revision_before = state.revision();
+    mock.add_item(
+        "periodic.ics",
+        &remote_ics("periodic-1", "Periodic pulled"),
+        "\"etag-periodic\"",
+    );
+    assert!(
+        wait_until(
+            || {
+                let conn = state.db.lock().unwrap();
+                db::all_tasks(&conn)
+                    .unwrap()
+                    .iter()
+                    .any(|task| task.title == "Periodic pulled")
+            },
+            std::time::Duration::from_secs(3),
+        )
+        .await,
+        "periodic pull did not import the remote task"
+    );
+    assert!(
+        wait_until(
+            || state.revision() > revision_before,
+            std::time::Duration::from_secs(1),
+        )
+        .await,
+        "revision did not increase after a remote change"
+    );
+
+    let (status, body) = send(&router, Method::GET, "/api/caldav/status", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let status_json = parse(&body);
+    assert!(status_json["revision"].as_u64().unwrap() >= revision_before + 1);
+    assert_eq!(status_json["syncing"], false);
+    assert!(status_json["last_sync_at"].is_string());
+}

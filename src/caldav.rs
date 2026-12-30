@@ -417,6 +417,7 @@ pub struct SyncStats {
     pub created: usize,
     pub updated: usize,
     pub deleted: usize,
+    pub remote_changes: usize,
     pub errors: Vec<String>,
 }
 
@@ -425,6 +426,7 @@ pub struct ListSyncResult {
     pub created: usize,
     pub updated: usize,
     pub deleted: usize,
+    pub remote_changes: usize,
     pub errors: Vec<String>,
 }
 
@@ -957,6 +959,16 @@ fn now_timestamp() -> String {
     Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
+struct SyncActivityGuard<'a> {
+    state: &'a AppState,
+}
+
+impl Drop for SyncActivityGuard<'_> {
+    fn drop(&mut self) {
+        self.state.sync_coord.set_syncing(false);
+    }
+}
+
 fn etag_conflict(local: Option<&str>, remote: Option<&str>) -> bool {
     matches!((local, remote), (Some(a), Some(b)) if a != b)
 }
@@ -1008,6 +1020,8 @@ pub async fn sync_list(state: &AppState, list_id: i64) -> Result<ListSyncResult,
             .ok_or_else(|| CalDavError::NotFound("CalDAV account not found".into()))?;
         (list, secret, collection)
     };
+    state.sync_coord.set_syncing(true);
+    let _syncing_guard = SyncActivityGuard { state };
     let session = AuthSession::new(Auth::from_secret(&secret));
     let client = build_client(secret.account.allow_insecure)?;
     let collection = if collection.ends_with('/') {
@@ -1341,7 +1355,14 @@ pub async fn sync_list(state: &AppState, list_id: i64) -> Result<ListSyncResult,
     stats.created += pull.0;
     stats.updated += pull.1;
     stats.deleted += pull.2;
+    stats.remote_changes = pull.0 + pull.1 + pull.2;
     stats.errors = errors;
+    if stats.errors.is_empty() {
+        state.sync_coord.set_last_sync(now_timestamp());
+    }
+    if stats.remote_changes > 0 {
+        state.bump_revision();
+    }
     Ok(stats)
 }
 
@@ -1351,21 +1372,7 @@ fn set_error(state: &AppState, list_id: i64, message: Option<&str>) {
     }
 }
 
-pub async fn sync_all_lists(state: &AppState) -> SyncStats {
-    let list_ids: Vec<i64> = {
-        let Ok(conn) = state.db.lock() else {
-            return SyncStats {
-                errors: vec!["Database lock poisoned".into()],
-                ..Default::default()
-            };
-        };
-        db::all_lists(&conn)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|list| list.caldav_url.is_some())
-            .map(|list| list.id)
-            .collect()
-    };
+async fn sync_lists_unlocked(state: &AppState, list_ids: Vec<i64>) -> SyncStats {
     let mut stats = SyncStats {
         lists: list_ids.len(),
         ..Default::default()
@@ -1377,6 +1384,7 @@ pub async fn sync_all_lists(state: &AppState) -> SyncStats {
                 stats.created += result.created;
                 stats.updated += result.updated;
                 stats.deleted += result.deleted;
+                stats.remote_changes += result.remote_changes;
                 if !result.errors.is_empty() {
                     stats.failed += 1;
                     for error in result.errors {
@@ -1391,6 +1399,45 @@ pub async fn sync_all_lists(state: &AppState) -> SyncStats {
         }
     }
     stats
+}
+
+pub async fn sync_lists(state: &AppState, list_ids: &[i64]) -> SyncStats {
+    let _guard = state.sync_coord.lock().await;
+    let wanted: HashSet<i64> = list_ids.iter().copied().collect();
+    let valid: Vec<i64> = {
+        let Ok(conn) = state.db.lock() else {
+            return SyncStats {
+                errors: vec!["Database lock poisoned".into()],
+                ..Default::default()
+            };
+        };
+        db::all_lists(&conn)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|list| list.caldav_url.is_some() && wanted.contains(&list.id))
+            .map(|list| list.id)
+            .collect()
+    };
+    sync_lists_unlocked(state, valid).await
+}
+
+pub async fn sync_all_lists(state: &AppState) -> SyncStats {
+    let _guard = state.sync_coord.lock().await;
+    let list_ids: Vec<i64> = {
+        let Ok(conn) = state.db.lock() else {
+            return SyncStats {
+                errors: vec!["Database lock poisoned".into()],
+                ..Default::default()
+            };
+        };
+        db::all_lists(&conn)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|list| list.caldav_url.is_some())
+            .map(|list| list.id)
+            .collect()
+    };
+    sync_lists_unlocked(state, list_ids).await
 }
 
 pub async fn connect_account(
@@ -1432,6 +1479,7 @@ pub async fn connect_account(
     let session = AuthSession::new(Auth::from_secret(&temp_secret));
     let calendars = discover_calendars(&client, &session).await?;
 
+    let _sync_guard = state.sync_coord.lock().await;
     let (account, lists) = {
         let conn = state
             .db
@@ -1473,6 +1521,7 @@ pub async fn connect_account(
                 sync.created += result.created;
                 sync.updated += result.updated;
                 sync.deleted += result.deleted;
+                sync.remote_changes += result.remote_changes;
                 if !result.errors.is_empty() {
                     sync.failed += 1;
                     for error in result.errors {

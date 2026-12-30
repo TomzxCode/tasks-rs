@@ -23,6 +23,9 @@ Environment variables:
 
 - `PORT` sets the listening port (default `3000`).
 - `TASKS_DB` sets the SQLite file path (default `tasks.db`).
+- `CALDAV_SYNC_INTERVAL_SECS` sets the periodic pull interval (default `30`).
+- `CALDAV_AUTO_SYNC_DEBOUNCE_MS` sets the delay before pushing local changes
+  (default `400`).
 
 The first run seeds sample lists, tags, places and tasks that match the
 screenshots in the upstream repository. Delete the database file to start over
@@ -63,13 +66,18 @@ the self-signed certificate option when the server certificate is not trusted
 by the system.
 
 On connect, the app discovers calendars with VTODO support and creates a list
-for each one. Sync works as follows:
+for each one. Sync runs automatically in a background worker:
 
+- Local creates, edits, completions and deletions mark the task as changed and
+  queue the affected list. After a short debounce (400 ms by default), the
+  worker pushes the change without blocking the request.
+- The worker pulls every CalDAV list at startup and every 30 seconds. Open
+  pages check `/api/caldav/status` every 5 seconds and refresh the visible list
+  when a pull changes local data and the user is not editing or in a dialog.
+- Deletions are queued as tombstones until the remote delete succeeds.
 - Pulls remote VTODOs and maps title, description, dates, priority, status,
   repeat rule, categories (as tags), location (as places) and parent links
   (as subtasks).
-- Pushes local creates, edits, completions and deletions. Deletions are
-  queued as tombstones until the remote delete succeeds.
 - Uses ETags with `If-Match` and `If-None-Match`. When the server changed a
   task since the last sync, the server version wins and the list shows a sync
   error icon until the next clean sync.

@@ -7,8 +7,9 @@
   const SECTIONS_KEY = 'tasks-rs-sections';
   const GROUPS_KEY = 'tasks-rs-drawer-groups';
   const SEARCH_RETURN_KEY = 'tasks-rs-search-return';
+  const SYNC_POLL_INTERVAL = 5000;
 
-  let state = { lists: [], tags: [], places: [], accounts: [], today: '' };
+  let state = { lists: [], tags: [], places: [], accounts: [], today: '', revision: 0 };
   let settings = loadSettings();
   let snackbarTimer = null;
   let snackbarUndo = null;
@@ -67,9 +68,10 @@
         places: Array.isArray(parsed.places) ? parsed.places : [],
         accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
         today: parsed.today || '',
+        revision: typeof parsed.revision === 'number' ? parsed.revision : 0,
       };
     } catch (error) {
-      state = { lists: [], tags: [], places: [], accounts: [], today: '' };
+      state = { lists: [], tags: [], places: [], accounts: [], today: '', revision: 0 };
     }
   }
 
@@ -1226,6 +1228,43 @@
       },
     );
   }
+
+  function canRefreshForSync() {
+    if (modalOpen()) return false;
+    if (getForm()) return false;
+    const app = getApp();
+    if (app && app.classList.contains('drawer-open')) return false;
+    const active = document.activeElement;
+    if (
+      active &&
+      (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  async function pollSyncStatus() {
+    if (!state.accounts || state.accounts.length === 0) return;
+    try {
+      const response = await fetch('/api/caldav/status', {
+        headers: { 'X-Requested-With': 'fetch' },
+      });
+      if (!response.ok) return;
+      const status = await response.json();
+      $all('[data-action="sync-all"]').forEach((button) => {
+        button.classList.toggle('spinning', Boolean(status.syncing));
+      });
+      if (typeof status.revision !== 'number' || status.revision === state.revision) return;
+      if (!canRefreshForSync()) return;
+      state.revision = status.revision;
+      await navigate(window.location.pathname + window.location.search, 'replace', {
+        skipSave: true,
+      });
+    } catch (error) {}
+  }
+
+  window.setInterval(pollSyncStatus, SYNC_POLL_INTERVAL);
 
   /* ---------- Task actions ---------- */
 
