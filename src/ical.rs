@@ -10,6 +10,7 @@ pub struct ParsedTodo {
     pub due_date: Option<String>,
     pub due_time: Option<String>,
     pub start_date: Option<String>,
+    pub start_time: Option<String>,
     pub priority: i64,
     pub completed: bool,
     pub recurrence: Option<String>,
@@ -190,6 +191,7 @@ pub fn parse_vtodo(ics: &str) -> Option<ParsedTodo> {
     let mut due_date = None;
     let mut due_time = None;
     let mut start_date = None;
+    let mut start_time = None;
     let mut priority = 0;
     let mut status = None::<String>;
     let mut completed_prop = false;
@@ -260,8 +262,9 @@ pub fn parse_vtodo(ics: &str) -> Option<ParsedTodo> {
                 }
             }
             "DTSTART" => {
-                if let Some((date, _)) = parse_datetime_value(value) {
+                if let Some((date, time)) = parse_datetime_value(value) {
                     start_date = Some(date);
+                    start_time = time;
                 }
             }
             "PRIORITY" => priority = priority_from_ical(value),
@@ -311,6 +314,7 @@ pub fn parse_vtodo(ics: &str) -> Option<ParsedTodo> {
         due_date,
         due_time,
         start_date,
+        start_time,
         priority,
         completed,
         recurrence,
@@ -339,16 +343,23 @@ fn format_date(date: &str) -> Option<String> {
     Some(parsed.format("%Y%m%d").to_string())
 }
 
-fn format_due(date: &str, time: Option<&str>) -> Option<String> {
+fn format_utc_datetime(date: &str, time: Option<&str>) -> Option<String> {
     let parsed_date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
-    if let Some(time) = time.filter(|value| !value.is_empty()) {
-        let parsed_time = NaiveTime::parse_from_str(time, "%H:%M").ok()?;
-        let naive = NaiveDateTime::new(parsed_date, parsed_time);
-        let local_datetime = Local.from_local_datetime(&naive).earliest()?;
-        return Some(format!(
-            "DUE:{}",
-            local_datetime.with_timezone(&Utc).format("%Y%m%dT%H%M%SZ")
-        ));
+    let time = time.filter(|value| !value.is_empty())?;
+    let parsed_time = NaiveTime::parse_from_str(time, "%H:%M").ok()?;
+    let naive = NaiveDateTime::new(parsed_date, parsed_time);
+    let local_datetime = Local.from_local_datetime(&naive).earliest()?;
+    Some(
+        local_datetime
+            .with_timezone(&Utc)
+            .format("%Y%m%dT%H%M%SZ")
+            .to_string(),
+    )
+}
+
+fn format_due(date: &str, time: Option<&str>) -> Option<String> {
+    if let Some(utc) = format_utc_datetime(date, time) {
+        return Some(format!("DUE:{utc}"));
     }
     Some(format!("DUE;VALUE=DATE:{}", format_date(date)?))
 }
@@ -376,7 +387,11 @@ pub fn build_vtodo(
         lines.push(format!("DESCRIPTION:{}", escape_text(&task.notes)));
     }
     if let Some(date) = &task.start_date {
-        if let Some(formatted) = format_date(date) {
+        if let Some(time) = task.start_time.as_deref().filter(|value| !value.is_empty()) {
+            if let Some(utc) = format_utc_datetime(date, Some(time)) {
+                lines.push(format!("DTSTART:{utc}"));
+            }
+        } else if let Some(formatted) = format_date(date) {
             lines.push(format!("DTSTART;VALUE=DATE:{formatted}"));
         }
     }
@@ -443,6 +458,8 @@ mod tests {
             due_date: Some("2030-01-02".into()),
             due_time: None,
             start_date: Some("2029-12-30".into()),
+            start_time: None,
+            start_relative: None,
             priority: 3,
             completed: false,
             recurrence: Some("weekly".into()),

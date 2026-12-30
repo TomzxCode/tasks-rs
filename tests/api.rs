@@ -878,3 +878,143 @@ async fn grouping_headers_match_mobile_app_formatting() {
         );
     }
 }
+
+#[tokio::test]
+async fn start_date_time_and_relative_modes_round_trip() {
+    let app = test_app();
+
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        "/api/tasks",
+        Some(json!({
+            "list_id": 1,
+            "title": "Relative start task",
+            "notes": "",
+            "due_date": "2030-01-10",
+            "due_time": "09:30",
+            "start_date": null,
+            "start_time": "08:00",
+            "start_relative": "day_before_due",
+            "priority": 0,
+            "completed": false,
+            "recurrence": null,
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let task = parse(&body);
+    let id = task["id"].as_i64().unwrap();
+    assert_eq!(task["start_date"], "2030-01-09");
+    assert_eq!(task["start_time"], "08:00");
+    assert_eq!(task["start_relative"], "day_before_due");
+
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/tasks/{id}"),
+        Some(json!({
+            "list_id": 1,
+            "title": "Relative start task",
+            "notes": "",
+            "due_date": "2030-01-20",
+            "due_time": "09:30",
+            "start_date": "2030-01-09",
+            "start_time": "08:00",
+            "start_relative": "day_before_due",
+            "priority": 0,
+            "completed": false,
+            "recurrence": null,
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = parse(&body);
+    assert_eq!(task["start_date"], "2030-01-19");
+    assert_eq!(task["start_time"], "08:00");
+    assert_eq!(task["start_relative"], "day_before_due");
+
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/tasks/{id}"),
+        Some(json!({
+            "list_id": 1,
+            "title": "Relative start task",
+            "notes": "",
+            "due_date": "2030-01-20",
+            "due_time": "09:30",
+            "start_date": null,
+            "start_time": "08:00",
+            "start_relative": "due_time",
+            "priority": 0,
+            "completed": false,
+            "recurrence": null,
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = parse(&body);
+    assert_eq!(task["start_date"], "2030-01-20");
+    assert_eq!(task["start_time"], "09:30");
+    assert_eq!(task["start_relative"], "due_time");
+
+    let (_, page) = request(
+        &app,
+        Method::GET,
+        &format!("/?view=list-1&task={id}"),
+        None,
+    )
+    .await;
+    assert!(page.contains("id=\"editor-start-value\">Due time<"));
+    assert!(page.contains("id=\"editor-start-relative\" value=\"due_time\""));
+
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/tasks/{id}"),
+        Some(json!({
+            "list_id": 1,
+            "title": "Relative start task",
+            "notes": "",
+            "due_date": "2030-01-20",
+            "due_time": "09:30",
+            "start_date": "2030-02-01",
+            "start_time": "07:15",
+            "start_relative": null,
+            "priority": 0,
+            "completed": false,
+            "recurrence": null,
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = parse(&body);
+    assert_eq!(task["start_date"], "2030-02-01");
+    assert_eq!(task["start_time"], "07:15");
+    assert!(task["start_relative"].is_null());
+
+    let (_, page) = request(&app, Method::GET, "/?view=list-1&task=1", None).await;
+    assert!(page.contains("id=\"date-shortcuts\""));
+    assert!(page.contains("id=\"date-grid\""));
+    assert!(page.contains("id=\"date-picker-month\""));
+    assert!(page.contains("id=\"time-shortcuts\""));
+    assert!(page.contains("id=\"modal-time\""));
+    assert!(page.contains("id=\"time-dial\""));
+}

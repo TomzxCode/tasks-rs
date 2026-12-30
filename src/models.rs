@@ -61,6 +61,8 @@ pub struct RemoteTodo {
     pub due_date: Option<String>,
     pub due_time: Option<String>,
     pub start_date: Option<String>,
+    pub start_time: Option<String>,
+    pub start_relative: Option<String>,
     pub priority: i64,
     pub completed: bool,
     pub recurrence: Option<String>,
@@ -95,6 +97,8 @@ pub struct Task {
     pub due_date: Option<String>,
     pub due_time: Option<String>,
     pub start_date: Option<String>,
+    pub start_time: Option<String>,
+    pub start_relative: Option<String>,
     pub priority: i64,
     pub completed: bool,
     pub recurrence: Option<String>,
@@ -148,6 +152,10 @@ pub struct TaskInput {
     pub due_time: Option<String>,
     #[serde(default)]
     pub start_date: Option<String>,
+    #[serde(default)]
+    pub start_time: Option<String>,
+    #[serde(default)]
+    pub start_relative: Option<String>,
     #[serde(default)]
     pub priority: Option<i64>,
     #[serde(default)]

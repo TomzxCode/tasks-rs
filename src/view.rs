@@ -226,11 +226,84 @@ pub fn due_display(date: Option<&str>, time: Option<&str>, today: NaiveDate) -> 
     }
 }
 
-pub fn start_display(date: Option<&str>, today: NaiveDate) -> String {
+pub fn normalize_start_relative(value: Option<&str>) -> Option<&'static str> {
+    match value.map(str::trim) {
+        Some("due_date") => Some("due_date"),
+        Some("due_time") => Some("due_time"),
+        Some("day_before_due") => Some("day_before_due"),
+        Some("week_before_due") => Some("week_before_due"),
+        _ => None,
+    }
+}
+
+pub fn resolve_start_values(
+    relative: &str,
+    due_date: Option<&str>,
+    due_time: Option<&str>,
+    chosen_time: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let Some(due) = due_date.and_then(parse_date) else {
+        return (None, None);
+    };
+    let due_time = due_time
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let chosen_time = chosen_time
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    match relative {
+        "due_time" => (
+            Some(due.format("%Y-%m-%d").to_string()),
+            due_time,
+        ),
+        "due_date" => (Some(due.format("%Y-%m-%d").to_string()), chosen_time),
+        "day_before_due" => (
+            Some((due - Duration::days(1)).format("%Y-%m-%d").to_string()),
+            chosen_time,
+        ),
+        "week_before_due" => (
+            Some((due - Duration::days(7)).format("%Y-%m-%d").to_string()),
+            chosen_time,
+        ),
+        _ => (None, None),
+    }
+}
+
+pub fn start_display(
+    date: Option<&str>,
+    time: Option<&str>,
+    relative: Option<&str>,
+    _due_date: Option<&str>,
+    _due_time: Option<&str>,
+    today: NaiveDate,
+) -> String {
+    let time = time.map(str::trim).filter(|value| !value.is_empty());
+    if let Some(relative) = normalize_start_relative(relative) {
+        let label = match relative {
+            "due_date" => "Due date",
+            "due_time" => "Due time",
+            "day_before_due" => "Day before due",
+            "week_before_due" => "Week before due",
+            _ => "No start date",
+        };
+        if relative == "due_time" {
+            return label.into();
+        }
+        return match time {
+            Some(time) => format!("{label} {}", format_time_12(time)),
+            None => label.into(),
+        };
+    }
     let Some(date) = date.and_then(parse_date) else {
         return "No start date".into();
     };
-    human_date(date, today)
+    let base = human_date(date, today);
+    match time {
+        Some(time) => format!("{base} {}", format_time_12(time)),
+        None => base,
+    }
 }
 
 pub fn is_recurring(task: &Task) -> bool {

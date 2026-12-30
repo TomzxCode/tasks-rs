@@ -843,6 +843,8 @@ fn parse_multistatus_items(xml: &str, collection_url: &str) -> Result<Vec<Remote
             due_date: parsed.due_date,
             due_time: parsed.due_time,
             start_date: parsed.start_date,
+            start_time: parsed.start_time,
+            start_relative: None,
             priority: parsed.priority,
             completed: parsed.completed,
             recurrence: parsed.recurrence,

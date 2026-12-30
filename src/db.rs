@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     due_date TEXT,
     due_time TEXT,
     start_date TEXT,
+    start_time TEXT,
+    start_relative TEXT,
     priority INTEGER NOT NULL DEFAULT 0,
     completed INTEGER NOT NULL DEFAULT 0,
     recurrence TEXT,
@@ -125,6 +127,8 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     ensure_column(conn, "tasks", "caldav_etag", "TEXT")?;
     ensure_column(conn, "tasks", "deleted", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "tasks", "sync_dirty", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "tasks", "start_time", "TEXT")?;
+    ensure_column(conn, "tasks", "start_relative", "TEXT")?;
     Ok(())
 }
 
@@ -556,6 +560,8 @@ fn row_to_task(row: &Row<'_>) -> rusqlite::Result<Task> {
         due_date: row.get("due_date")?,
         due_time: row.get("due_time")?,
         start_date: row.get("start_date")?,
+        start_time: row.get("start_time")?,
+        start_relative: row.get("start_relative")?,
         priority: row.get("priority")?,
         completed: row.get::<_, i64>("completed")? != 0,
         recurrence: row.get("recurrence")?,
@@ -671,7 +677,21 @@ pub fn create_task(conn: &Connection, input: &TaskInput) -> rusqlite::Result<Tas
     let now = now_string();
     let due_date = clean_optional(input.due_date.clone());
     let due_time = clean_optional(input.due_time.clone());
-    let start_date = clean_optional(input.start_date.clone());
+    let start_relative =
+        crate::view::normalize_start_relative(input.start_relative.as_deref());
+    let (start_date, start_time) = match start_relative {
+        Some(relative) => crate::view::resolve_start_values(
+            relative,
+            due_date.as_deref(),
+            due_time.as_deref(),
+            input.start_time.as_deref(),
+        ),
+        None => (
+            clean_optional(input.start_date.clone()),
+            clean_optional(input.start_time.clone()),
+        ),
+    };
+    let start_relative = start_relative.map(str::to_string);
     let recurrence = clean_optional(input.recurrence.clone());
     let priority = input.priority.unwrap_or(0).clamp(0, 3);
     let completed = if input.completed.unwrap_or(false) { 1 } else { 0 };
@@ -679,8 +699,8 @@ pub fn create_task(conn: &Connection, input: &TaskInput) -> rusqlite::Result<Tas
     let reminders_json = serde_json::to_string(&reminders).unwrap_or_else(|_| "[]".into());
 
     conn.execute(
-        "INSERT INTO tasks (list_id, parent_id, title, notes, due_date, due_time, start_date, priority, completed, recurrence, place_id, reminders, position, created_at, updated_at, sync_dirty)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, 1)",
+        "INSERT INTO tasks (list_id, parent_id, title, notes, due_date, due_time, start_date, start_time, start_relative, priority, completed, recurrence, place_id, reminders, position, created_at, updated_at, sync_dirty)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, 1)",
         params![
             list_id,
             parent_id,
@@ -689,6 +709,8 @@ pub fn create_task(conn: &Connection, input: &TaskInput) -> rusqlite::Result<Tas
             due_date,
             due_time,
             start_date,
+            start_time,
+            start_relative,
             priority,
             completed,
             recurrence,
@@ -723,7 +745,21 @@ pub fn update_task(conn: &Connection, id: i64, input: &TaskInput) -> rusqlite::R
     let notes = input.notes.clone().unwrap_or(existing.notes.clone());
     let due_date = clean_optional(input.due_date.clone());
     let due_time = clean_optional(input.due_time.clone());
-    let start_date = clean_optional(input.start_date.clone());
+    let start_relative =
+        crate::view::normalize_start_relative(input.start_relative.as_deref());
+    let (start_date, start_time) = match start_relative {
+        Some(relative) => crate::view::resolve_start_values(
+            relative,
+            due_date.as_deref(),
+            due_time.as_deref(),
+            input.start_time.as_deref(),
+        ),
+        None => (
+            clean_optional(input.start_date.clone()),
+            clean_optional(input.start_time.clone()),
+        ),
+    };
+    let start_relative = start_relative.map(str::to_string);
     let recurrence = clean_optional(input.recurrence.clone());
     let priority = input.priority.unwrap_or(existing.priority).clamp(0, 3);
     let completed = input.completed.unwrap_or(existing.completed);
@@ -734,9 +770,9 @@ pub fn update_task(conn: &Connection, id: i64, input: &TaskInput) -> rusqlite::R
 
     conn.execute(
         "UPDATE tasks SET list_id = ?1, title = ?2, notes = ?3, due_date = ?4, due_time = ?5,
-            start_date = ?6, priority = ?7, completed = ?8, recurrence = ?9, place_id = ?10,
-            reminders = ?11, updated_at = ?12, sync_dirty = 1
-         WHERE id = ?13",
+            start_date = ?6, start_time = ?7, start_relative = ?8, priority = ?9, completed = ?10,
+            recurrence = ?11, place_id = ?12, reminders = ?13, updated_at = ?14, sync_dirty = 1
+         WHERE id = ?15",
         params![
             list_id,
             title,
@@ -744,6 +780,8 @@ pub fn update_task(conn: &Connection, id: i64, input: &TaskInput) -> rusqlite::R
             due_date,
             due_time,
             start_date,
+            start_time,
+            start_relative,
             priority,
             if completed { 1 } else { 0 },
             recurrence,
@@ -1395,16 +1433,18 @@ pub fn apply_remote_todo(
     let id = if let Some(id) = existing_id {
         conn.execute(
             "UPDATE tasks SET title = ?1, notes = ?2, due_date = ?3, due_time = ?4,
-                start_date = ?5, priority = ?6, completed = ?7, recurrence = ?8,
-                place_id = ?9, caldav_uid = ?10, caldav_etag = ?11, caldav_href = ?12,
-                parent_id = NULL, updated_at = ?13, sync_dirty = 0
-             WHERE id = ?14",
+                start_date = ?5, start_time = ?6, start_relative = NULL, priority = ?7,
+                completed = ?8, recurrence = ?9, place_id = ?10, caldav_uid = ?11,
+                caldav_etag = ?12, caldav_href = ?13, parent_id = NULL, updated_at = ?14,
+                sync_dirty = 0
+             WHERE id = ?15",
             params![
                 remote.title,
                 remote.notes,
                 remote.due_date,
                 remote.due_time,
                 remote.start_date,
+                remote.start_time,
                 remote.priority.clamp(0, 3),
                 if remote.completed { 1 } else { 0 },
                 remote.recurrence,
@@ -1421,9 +1461,10 @@ pub fn apply_remote_todo(
         let position = next_position(conn, None)?;
         conn.execute(
             "INSERT INTO tasks (list_id, parent_id, title, notes, due_date, due_time, start_date,
-                priority, completed, recurrence, place_id, reminders, collapsed, position,
-                created_at, updated_at, caldav_uid, caldav_href, caldav_etag, deleted, sync_dirty)
-             VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '[]', 0, ?11, ?12, ?12, ?13, ?14, ?15, 0, 0)",
+                start_time, start_relative, priority, completed, recurrence, place_id, reminders,
+                collapsed, position, created_at, updated_at, caldav_uid, caldav_href, caldav_etag,
+                deleted, sync_dirty)
+             VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?11, '[]', 0, ?12, ?13, ?13, ?14, ?15, ?16, 0, 0)",
             params![
                 list_id,
                 remote.title,
@@ -1431,6 +1472,7 @@ pub fn apply_remote_todo(
                 remote.due_date,
                 remote.due_time,
                 remote.start_date,
+                remote.start_time,
                 remote.priority.clamp(0, 3),
                 if remote.completed { 1 } else { 0 },
                 remote.recurrence,

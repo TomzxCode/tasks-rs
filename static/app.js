@@ -40,7 +40,6 @@
   let snackbarTimer = null;
   let snackbarUndo = null;
   let confirmCallback = null;
-  let dateModalTarget = 'due';
   let entityModal = { entity: 'list', id: null, color: '#2196F3', icon: 'list' };
   let searchDebounce = null;
   let navSeq = 0;
@@ -319,6 +318,7 @@
     });
     if (getForm()) {
       refreshEditorDueDisplay();
+      refreshEditorStartDisplay();
       if ($('#reminders-list')) renderReminderRows(getReminders());
     }
   }
@@ -570,7 +570,11 @@
       card.hidden = card.id !== id;
       if (!card.hidden) target = card;
     });
-    backdrop.classList.toggle('sheet-open', Boolean(target && target.classList.contains('sort-sheet')));
+    const isSheet = Boolean(
+      target && (target.classList.contains('sort-sheet') || target.classList.contains('date-sheet')),
+    );
+    backdrop.classList.toggle('sheet-open', isSheet);
+    backdrop.classList.toggle('dialog-open', id === 'modal-time');
   }
 
   function closeModal() {
@@ -578,6 +582,7 @@
     if (!backdrop) return;
     backdrop.hidden = true;
     backdrop.classList.remove('sheet-open');
+    backdrop.classList.remove('dialog-open');
     $all('.modal-card', backdrop).forEach((card) => {
       card.hidden = true;
     });
@@ -1121,6 +1126,8 @@
       due_date: field('#editor-due-date') || null,
       due_time: field('#editor-due-time') || null,
       start_date: field('#editor-start-date') || null,
+      start_time: field('#editor-start-time') || null,
+      start_relative: normalizeStartRelative(field('#editor-start-relative')) || null,
       priority: Number(field('#editor-priority') || 0),
       completed: field('#editor-completed') === 'true',
       recurrence: field('#editor-recurrence') || null,
@@ -1193,86 +1200,678 @@
     }
   }
 
-  /* ---------- Date picker modal ---------- */
+  /* ---------- Date and time pickers ---------- */
+
+  const MORNING_TIME = '09:00';
+  const AFTERNOON_TIME = '13:00';
+  const EVENING_TIME = '17:00';
+  const NIGHT_TIME = '20:00';
+  const SHORT_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const LONG_WEEKDAYS = [
+    'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday',
+  ];
+  const LONG_MONTHS = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+  const START_RELATIVE_LABELS = {
+    due_date: 'Due date',
+    due_time: 'Due time',
+    day_before_due: 'Day before due',
+    week_before_due: 'Week before due',
+  };
+
+  let datePickerState = {
+    target: 'due',
+    selectedDay: '',
+    selectedTime: '',
+    mode: 'none',
+    viewYear: new Date().getFullYear(),
+    viewMonth: new Date().getMonth(),
+    inputMode: false,
+  };
+  let timePickerState = {
+    hour: 9,
+    minute: 0,
+    selectorMode: 'hour',
+    inputMode: false,
+  };
+
+  function normalizeStartRelative(value) {
+    return Object.prototype.hasOwnProperty.call(START_RELATIVE_LABELS, value) ? value : '';
+  }
+
+  function weekdayIndex(value) {
+    const parts = splitYmd(value);
+    return new Date(parts.year, parts.month - 1, parts.day).getDay();
+  }
+
+  function resolveStartDayFor(mode, chosenTime, fallbackDay) {
+    const dueDate = $('#editor-due-date')?.value || '';
+    if (!dueDate) return '';
+    if (mode === 'due_date' || mode === 'due_time') return dueDate;
+    if (mode === 'day_before_due') return addDays(dueDate, -1);
+    if (mode === 'week_before_due') return addDays(dueDate, -7);
+    return fallbackDay || '';
+  }
+
+  function resolveStartValues(mode, chosenTime) {
+    const dueDate = $('#editor-due-date')?.value || '';
+    const dueTime = $('#editor-due-time')?.value || '';
+    if (!dueDate) return { date: '', time: '' };
+    const offsets = {
+      due_date: 0,
+      due_time: 0,
+      day_before_due: -1,
+      week_before_due: -7,
+    };
+    const date = addDays(dueDate, offsets[mode] ?? 0);
+    if (mode === 'due_time') return { date, time: dueTime };
+    return { date, time: chosenTime || '' };
+  }
+
+  function customDateLabelLong(value) {
+    const base = todayStr();
+    const diff = dayDiff(value, base);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Tomorrow';
+    if (diff === -1) return 'Yesterday';
+    if (Math.abs(diff) <= 6) return LONG_WEEKDAYS[weekdayIndex(value)];
+    const parts = splitYmd(value);
+    const baseParts = splitYmd(base);
+    const baseLabel = `${LONG_MONTHS[parts.month - 1]} ${parts.day}`;
+    return parts.year === baseParts.year ? baseLabel : `${baseLabel}, ${parts.year}`;
+  }
+
+  function dayForNewTime(time) {
+    const today = todayStr();
+    const [hour, minute] = time.split(':').map(Number);
+    const now = new Date();
+    const candidate = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      hour || 0,
+      minute || 0,
+    );
+    return candidate.getTime() > now.getTime() ? today : addDays(today, 1);
+  }
+
+  function refreshEditorStartDisplay() {
+    const value = $('#editor-start-value');
+    if (!value) return;
+    const relative = normalizeStartRelative($('#editor-start-relative')?.value || '');
+    const date = $('#editor-start-date')?.value || '';
+    const time = $('#editor-start-time')?.value || '';
+    const dueDate = $('#editor-due-date')?.value || '';
+    const row = $('#editor-start-row');
+    let text = 'No start date';
+    let muted = true;
+    let error = false;
+    if (relative) {
+      text = START_RELATIVE_LABELS[relative] || 'No start date';
+      if (relative !== 'due_time' && time) text = `${text} ${formatClockTime(time)}`;
+      muted = false;
+      error = !dueDate;
+    } else if (date) {
+      text = humanDate(date);
+      if (time) text = `${text} ${formatClockTime(time)}`;
+      muted = false;
+      error = dayDiff(date, todayStr()) < 0;
+    }
+    value.textContent = text;
+    value.classList.toggle('muted', muted && !error);
+    value.classList.toggle('error-text', error);
+    if (row) {
+      row.classList.toggle('error', error);
+      row.style.setProperty('--row-tint', error ? 'var(--error)' : '');
+    }
+  }
+
+  function syncRelativeStartToDue() {
+    const relative = normalizeStartRelative($('#editor-start-relative')?.value || '');
+    if (!relative) return;
+    const chosenTime = $('#editor-start-time')?.value || '';
+    const resolved = resolveStartValues(relative, chosenTime);
+    setEditorValue('#editor-start-date', resolved.date);
+    setEditorValue('#editor-start-time', resolved.time);
+    refreshEditorStartDisplay();
+  }
+
+  function makeShortcutButton(action, attrs, icon, text, selected) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'shortcut-btn' + (selected ? ' selected' : '');
+    button.dataset.action = action;
+    for (const [key, value] of Object.entries(attrs || {})) {
+      button.dataset[key] = value;
+    }
+    button.append(iconSpan(icon));
+    const label = document.createElement('span');
+    label.className = 'shortcut-label';
+    label.textContent = text;
+    button.append(label);
+    return button;
+  }
 
   function openDateModal(target) {
-    dateModalTarget = target;
-    const title = $('#date-modal-title');
-    const dateInput = $('#date-modal-date');
-    const timeInput = $('#date-modal-time');
-    const clearButton = $('#date-modal-clear');
-    if (!title || !dateInput || !timeInput || !clearButton) return;
-    const timeLabel = timeInput.previousElementSibling;
+    const today = todayStr();
+    let selectedDay = '';
+    let selectedTime = '';
+    let mode = 'none';
     if (target === 'due') {
-      title.textContent = 'Due date';
-      dateInput.value = $('#editor-due-date')?.value || '';
-      timeInput.value = $('#editor-due-time')?.value || '';
-      if (timeInput) timeInput.hidden = false;
-      if (timeLabel) timeLabel.hidden = false;
-      clearButton.hidden = false;
+      selectedDay = $('#editor-due-date')?.value || '';
+      selectedTime = $('#editor-due-time')?.value || '';
+      mode = selectedDay ? 'absolute' : 'none';
     } else if (target === 'start') {
-      title.textContent = 'Start date';
-      dateInput.value = $('#editor-start-date')?.value || '';
-      timeInput.value = '';
-      timeInput.hidden = true;
-      if (timeLabel) timeLabel.hidden = true;
-      clearButton.hidden = false;
+      const relative = normalizeStartRelative($('#editor-start-relative')?.value || '');
+      if (relative) {
+        mode = relative;
+        selectedTime = relative === 'due_time' ? '' : $('#editor-start-time')?.value || '';
+        selectedDay = resolveStartDayFor(relative, selectedTime, '');
+      } else {
+        selectedDay = $('#editor-start-date')?.value || '';
+        selectedTime = $('#editor-start-time')?.value || '';
+        mode = selectedDay ? 'absolute' : 'none';
+      }
     } else {
-      title.textContent = 'Add reminder';
-      dateInput.value = todayStr();
-      timeInput.value = '09:00';
-      timeInput.hidden = false;
-      if (timeLabel) timeLabel.hidden = false;
-      clearButton.hidden = true;
+      selectedDay = today;
+      selectedTime = MORNING_TIME;
+      mode = 'absolute';
     }
+    const viewParts = splitYmd(selectedDay || today);
+    datePickerState = {
+      target,
+      selectedDay,
+      selectedTime,
+      mode,
+      viewYear: viewParts.year,
+      viewMonth: viewParts.month - 1,
+      inputMode: false,
+    };
+    renderDatePicker();
     openModal('modal-date');
   }
 
-  function applyDateValues(date, time, close) {
-    if (dateModalTarget === 'due') {
-      setEditorValue('#editor-due-date', date || '');
-      setEditorValue('#editor-due-time', date ? time || '' : '');
-      refreshEditorDueDisplay();
-    } else if (dateModalTarget === 'start') {
-      setEditorValue('#editor-start-date', date || '');
-      const value = $('#editor-start-value');
-      if (value) {
-        value.textContent = date ? humanDate(date) : 'No start date';
-        value.classList.toggle('muted', !date);
+  function renderDatePicker() {
+    const scroll = $('#modal-date .date-sheet-scroll');
+    const scrollTop = scroll ? scroll.scrollTop : 0;
+    const state = datePickerState;
+    const target = state.target;
+    const today = todayStr();
+    const tomorrow = addDays(today, 1);
+    const nextWeek = addDays(today, 7);
+    const showNoDate = target === 'due'
+      ? !($('#editor-recurrence')?.value || '').trim()
+      : target !== 'reminder';
+    const showNoTime = target !== 'reminder';
+
+    // Date shortcuts
+    const dateCol = $('#date-shortcuts');
+    dateCol.textContent = '';
+    if (target === 'start') {
+      if (state.mode === 'absolute' && state.selectedDay) {
+        dateCol.append(makeShortcutButton(
+          'date-shortcut',
+          { shortcut: 'custom', date: state.selectedDay },
+          'today',
+          customDateLabelLong(state.selectedDay),
+          true,
+        ));
       }
-    } else if (dateModalTarget === 'reminder') {
-      if (!date) return;
-      const timestamp = `${date}T${time || '09:00'}`;
-      const reminders = getReminders();
-      reminders.push(timestamp);
-      setReminders(reminders);
+      dateCol.append(makeShortcutButton(
+        'date-shortcut',
+        { shortcut: 'due_date' },
+        'today',
+        'Due date',
+        state.mode === 'due_date',
+      ));
+      dateCol.append(makeShortcutButton(
+        'date-shortcut',
+        { shortcut: 'due_time' },
+        'schedule',
+        'Due time',
+        state.mode === 'due_time',
+      ));
+      dateCol.append(makeShortcutButton(
+        'date-shortcut',
+        { shortcut: 'day_before_due' },
+        'wb_sunny',
+        'Day before due',
+        state.mode === 'day_before_due',
+      ));
+      dateCol.append(makeShortcutButton(
+        'date-shortcut',
+        { shortcut: 'week_before_due' },
+        'calendar_view_week',
+        'Week before due',
+        state.mode === 'week_before_due',
+      ));
+      dateCol.append(makeShortcutButton(
+        'date-shortcut',
+        { shortcut: 'none' },
+        'block',
+        'No date',
+        state.mode === 'none',
+      ));
+    } else {
+      if (
+        state.mode === 'absolute'
+        && state.selectedDay
+        && ![today, tomorrow, nextWeek].includes(state.selectedDay)
+      ) {
+        dateCol.append(makeShortcutButton(
+          'date-shortcut',
+          { shortcut: 'custom', date: state.selectedDay },
+          'today',
+          customDateLabelLong(state.selectedDay),
+          true,
+        ));
+      }
+      dateCol.append(makeShortcutButton(
+        'date-shortcut',
+        { shortcut: 'today' },
+        'today',
+        'Today',
+        state.selectedDay === today,
+      ));
+      dateCol.append(makeShortcutButton(
+        'date-shortcut',
+        { shortcut: 'tomorrow' },
+        'wb_sunny',
+        'Tomorrow',
+        state.selectedDay === tomorrow,
+      ));
+      dateCol.append(makeShortcutButton(
+        'date-shortcut',
+        { shortcut: 'next_week' },
+        'next_week',
+        `Next ${SHORT_WEEKDAYS[weekdayIndex(nextWeek)]}`,
+        state.selectedDay === nextWeek,
+      ));
+      if (showNoDate) {
+        dateCol.append(makeShortcutButton(
+          'date-shortcut',
+          { shortcut: 'none' },
+          'block',
+          'No date',
+          !state.selectedDay,
+        ));
+      }
     }
-    if (close) closeModal();
+
+    // Time shortcuts
+    const timeCol = $('#time-shortcuts');
+    timeCol.textContent = '';
+    const quickTimes = [
+      [MORNING_TIME, 'coffee'],
+      [AFTERNOON_TIME, 'wb_sunny'],
+      [EVENING_TIME, 'wb_twilight'],
+      [NIGHT_TIME, 'nights_stay'],
+    ];
+    if (state.selectedTime && !quickTimes.some(([time]) => time === state.selectedTime)) {
+      timeCol.append(makeShortcutButton(
+        'time-shortcut',
+        { shortcut: 'custom', time: state.selectedTime },
+        'schedule',
+        formatClockTime(state.selectedTime),
+        true,
+      ));
+    }
+    for (const [time, icon] of quickTimes) {
+      timeCol.append(makeShortcutButton(
+        'time-shortcut',
+        { shortcut: 'quick', time },
+        icon,
+        formatClockTime(time),
+        state.selectedTime === time,
+      ));
+    }
+    timeCol.append(makeShortcutButton(
+      'time-open',
+      {},
+      'schedule',
+      'Pick time',
+      false,
+    ));
+    if (showNoTime) {
+      const noTimeSelected = !state.selectedTime
+        && !(target === 'start' && state.mode === 'due_time');
+      timeCol.append(makeShortcutButton(
+        'time-shortcut',
+        { shortcut: 'none' },
+        'block',
+        'No time',
+        noTimeSelected,
+      ));
+    }
+
+    // Calendar
+    const monthLabel = $('#date-picker-month');
+    if (monthLabel) {
+      monthLabel.textContent = `${LONG_MONTHS[state.viewMonth]} ${state.viewYear}`;
+    }
+    const grid = $('#date-grid');
+    if (grid) {
+      grid.textContent = '';
+      const firstWeekday = new Date(state.viewYear, state.viewMonth, 1).getDay();
+      const daysInMonth = new Date(state.viewYear, state.viewMonth + 1, 0).getDate();
+      for (let i = 0; i < firstWeekday; i += 1) {
+        const blank = document.createElement('span');
+        blank.className = 'date-day-blank';
+        grid.append(blank);
+      }
+      for (let day = 1; day <= daysInMonth; day += 1) {
+        const value = `${state.viewYear}-${pad2(state.viewMonth + 1)}-${pad2(day)}`;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'date-day';
+        if (value === state.selectedDay) button.classList.add('selected');
+        if (value === today) button.classList.add('today');
+        button.dataset.action = 'date-pick-day';
+        button.dataset.date = value;
+        button.textContent = String(day);
+        grid.append(button);
+      }
+    }
+    const area = $('#date-picker-area');
+    const inputArea = $('#date-input-area');
+    const dateInput = $('#date-modal-date');
+    const toggle = $('#date-input-toggle');
+    if (area) area.hidden = state.inputMode;
+    if (inputArea) inputArea.hidden = !state.inputMode;
+    if (dateInput) dateInput.value = state.selectedDay || '';
+    if (toggle) {
+      const icon = toggle.querySelector('.material-symbols-outlined');
+      if (icon) icon.textContent = state.inputMode ? 'calendar_month' : 'keyboard';
+    }
+    if (scroll) scroll.scrollTop = scrollTop;
   }
 
-  function handleDateQuick(button) {
-    const dateInput = $('#date-modal-date');
-    const timeInput = $('#date-modal-time');
-    if (!dateInput || !timeInput) return;
-    if (button.dataset.clear === 'true') {
-      applyDateValues('', '', true);
-      return;
+  function setDatePickerDay(day, syncView = true) {
+    datePickerState.selectedDay = day || '';
+    if (syncView && day) {
+      const parts = splitYmd(day);
+      datePickerState.viewYear = parts.year;
+      datePickerState.viewMonth = parts.month - 1;
     }
-    const offset = Number(button.dataset.offset || 0);
-    const date = addDays(todayStr(), offset);
-    const time = dateModalTarget === 'reminder' ? timeInput.value || '09:00' : '';
-    applyDateValues(date, time, true);
+  }
+
+  function handleDateShortcut(button) {
+    const shortcut = button.dataset.shortcut;
+    const state = datePickerState;
+    if (state.target === 'start') {
+      if (shortcut === 'none') {
+        state.mode = 'none';
+        state.selectedDay = '';
+        state.selectedTime = '';
+      } else if (shortcut === 'due_date') {
+        state.mode = 'due_date';
+        setDatePickerDay(resolveStartDayFor('due_date', state.selectedTime, ''));
+      } else if (shortcut === 'due_time') {
+        state.mode = 'due_time';
+        state.selectedTime = '';
+        setDatePickerDay(resolveStartDayFor('due_time', '', ''));
+      } else if (shortcut === 'day_before_due') {
+        state.mode = 'day_before_due';
+        setDatePickerDay(resolveStartDayFor('day_before_due', state.selectedTime, ''));
+      } else if (shortcut === 'week_before_due') {
+        state.mode = 'week_before_due';
+        setDatePickerDay(resolveStartDayFor('week_before_due', state.selectedTime, ''));
+      } else if (shortcut === 'custom') {
+        state.mode = 'absolute';
+      }
+    } else {
+      if (shortcut === 'none') {
+        state.mode = 'none';
+        state.selectedDay = '';
+        state.selectedTime = '';
+      } else if (shortcut === 'today') {
+        state.mode = 'absolute';
+        setDatePickerDay(todayStr());
+      } else if (shortcut === 'tomorrow') {
+        state.mode = 'absolute';
+        setDatePickerDay(addDays(todayStr(), 1));
+      } else if (shortcut === 'next_week') {
+        state.mode = 'absolute';
+        setDatePickerDay(addDays(todayStr(), 7));
+      } else if (shortcut === 'custom') {
+        state.mode = 'absolute';
+      }
+    }
+    renderDatePicker();
+  }
+
+  function applySelectedTime(time) {
+    const state = datePickerState;
+    state.selectedTime = time;
+    if (state.target === 'due' || state.target === 'reminder') {
+      if (!state.selectedDay) {
+        state.mode = 'absolute';
+        setDatePickerDay(dayForNewTime(time));
+      }
+    } else if (state.target === 'start') {
+      if (state.mode === 'none' || !state.selectedDay) {
+        state.mode = 'absolute';
+        setDatePickerDay(dayForNewTime(time));
+      } else if (state.mode === 'due_time') {
+        state.mode = 'due_date';
+        setDatePickerDay(resolveStartDayFor('due_date', time, state.selectedDay));
+      }
+    }
+  }
+
+  function handleTimeShortcut(button) {
+    const shortcut = button.dataset.shortcut;
+    if (shortcut === 'none') {
+      datePickerState.selectedTime = '';
+      if (datePickerState.target === 'start' && datePickerState.mode === 'due_time') {
+        datePickerState.mode = 'due_date';
+        setDatePickerDay(resolveStartDayFor('due_date', '', datePickerState.selectedDay));
+      }
+    } else {
+      applySelectedTime(button.dataset.time || MORNING_TIME);
+    }
+    renderDatePicker();
+  }
+
+  function toggleDateInputMode() {
+    const state = datePickerState;
+    const input = $('#date-modal-date');
+    if (state.inputMode) {
+      if (input && input.value) {
+        setDatePickerDay(input.value);
+        if (state.target === 'start') state.mode = 'absolute';
+      }
+      state.inputMode = false;
+    } else {
+      state.inputMode = true;
+    }
+    renderDatePicker();
   }
 
   function applyDateModal() {
-    const dateInput = $('#date-modal-date');
-    const timeInput = $('#date-modal-time');
-    if (!dateInput || !timeInput) return;
-    const date = dateInput.value;
-    let time = timeInput.value;
-    if (dateModalTarget === 'start') time = '';
-    if (dateModalTarget === 'reminder' && !date) return;
-    applyDateValues(date, time, true);
+    const state = datePickerState;
+    if (state.inputMode) {
+      const input = $('#date-modal-date');
+      if (input && input.value) {
+        state.selectedDay = input.value;
+        if (state.target === 'start') state.mode = 'absolute';
+      }
+    }
+    const date = state.selectedDay;
+    if (state.target === 'due') {
+      setEditorValue('#editor-due-date', date || '');
+      setEditorValue('#editor-due-time', date ? state.selectedTime || '' : '');
+      refreshEditorDueDisplay();
+      syncRelativeStartToDue();
+    } else if (state.target === 'start') {
+      if (state.mode === 'absolute') {
+        setEditorValue('#editor-start-relative', '');
+        setEditorValue('#editor-start-date', date || '');
+        setEditorValue('#editor-start-time', date ? state.selectedTime || '' : '');
+      } else if (state.mode === 'none') {
+        setEditorValue('#editor-start-relative', '');
+        setEditorValue('#editor-start-date', '');
+        setEditorValue('#editor-start-time', '');
+      } else {
+        const resolved = resolveStartValues(state.mode, state.selectedTime);
+        setEditorValue('#editor-start-relative', state.mode);
+        setEditorValue('#editor-start-date', resolved.date);
+        setEditorValue('#editor-start-time', resolved.time);
+      }
+      refreshEditorStartDisplay();
+    } else if (state.target === 'reminder') {
+      if (!date) return;
+      const time = state.selectedTime || MORNING_TIME;
+      const reminders = getReminders();
+      reminders.push(`${date}T${time}`);
+      setReminders(reminders);
+    }
+    closeModal();
+  }
+
+  function parseTimeParts(time) {
+    const [hour, minute] = (time || '12:00').split(':').map(Number);
+    return {
+      hour: Number.isFinite(hour) ? Math.max(0, Math.min(23, hour)) : 12,
+      minute: Number.isFinite(minute) ? Math.max(0, Math.min(59, minute)) : 0,
+    };
+  }
+
+  function openTimePicker() {
+    const initial = datePickerState.selectedTime || '12:00';
+    const parts = parseTimeParts(initial);
+    timePickerState = {
+      hour: parts.hour,
+      minute: parts.minute,
+      selectorMode: 'hour',
+      inputMode: false,
+    };
+    renderTimePicker();
+    openModal('modal-time');
+  }
+
+  function renderTimePicker() {
+    const state = timePickerState;
+    const use24 = Boolean(settings.use24Hour);
+    const hourDisplay = $('#time-hour-display');
+    const minuteDisplay = $('#time-minute-display');
+    if (hourDisplay) {
+      hourDisplay.textContent = use24
+        ? pad2(state.hour)
+        : String(state.hour % 12 === 0 ? 12 : state.hour % 12);
+      hourDisplay.classList.toggle('active', state.selectorMode === 'hour');
+    }
+    if (minuteDisplay) {
+      minuteDisplay.textContent = pad2(state.minute);
+      minuteDisplay.classList.toggle('active', state.selectorMode === 'minute');
+    }
+    const ampm = $('#time-ampm');
+    if (ampm) {
+      ampm.hidden = use24;
+      $all('.time-ampm-btn', ampm).forEach((button) => {
+        const isAm = button.dataset.ampm === 'am';
+        button.classList.toggle('selected', isAm === state.hour < 12);
+      });
+    }
+    const dialWrap = $('#time-dial-wrap');
+    const inputArea = $('#time-input-area');
+    const input = $('#time-picker-input');
+    const toggle = $('#time-input-toggle');
+    if (dialWrap) dialWrap.hidden = state.inputMode;
+    if (inputArea) inputArea.hidden = !state.inputMode;
+    if (input) input.value = `${pad2(state.hour)}:${pad2(state.minute)}`;
+    if (toggle) {
+      const icon = toggle.querySelector('.material-symbols-outlined');
+      if (icon) icon.textContent = state.inputMode ? 'schedule' : 'keyboard';
+    }
+    if (state.inputMode) return;
+
+    const numbers = $('#time-dial-numbers');
+    if (!numbers) return;
+    numbers.textContent = '';
+    const addNumber = (value, label, radius, angleDeg, inner) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'time-dial-number' + (inner ? ' inner' : '');
+      button.dataset.action = 'time-dial-pick';
+      button.dataset.value = String(value);
+      button.textContent = label;
+      const radians = (angleDeg * Math.PI) / 180;
+      button.style.left = `${50 + radius * Math.cos(radians)}%`;
+      button.style.top = `${50 + radius * Math.sin(radians)}%`;
+      numbers.append(button);
+    };
+    if (state.selectorMode === 'hour') {
+      if (!use24) {
+        for (let value = 1; value <= 12; value += 1) {
+          const angle = (value % 12) * 30 - 90;
+          addNumber(value, String(value), 37, angle, false);
+        }
+      } else {
+        for (let value = 1; value <= 12; value += 1) {
+          const angle = (value % 12) * 30 - 90;
+          addNumber(value, String(value), 37, angle, false);
+        }
+        for (const value of [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 0]) {
+          const angle = (value % 12) * 30 - 90;
+          addNumber(value, pad2(value), 21, angle, true);
+        }
+      }
+    } else {
+      for (let value = 0; value < 60; value += 5) {
+        const angle = value * 6 - 90;
+        addNumber(value, pad2(value), 37, angle, false);
+      }
+    }
+    // Highlight selected number
+    $all('.time-dial-number', numbers).forEach((button) => {
+      const value = Number(button.dataset.value);
+      let selected = false;
+      if (state.selectorMode === 'hour') {
+        selected = use24
+          ? value === state.hour
+          : value === (state.hour % 12 === 0 ? 12 : state.hour % 12);
+      } else {
+        selected = value === Math.floor(state.minute / 5) * 5;
+      }
+      button.classList.toggle('selected', selected);
+    });
+    const hand = $('#time-dial-hand');
+    if (hand) {
+      let angle = 0;
+      let inner = false;
+      if (state.selectorMode === 'hour') {
+        angle = (state.hour % 12) * 30;
+        if (use24 && (state.hour === 0 || state.hour >= 13)) inner = true;
+      } else {
+        angle = state.minute * 6;
+      }
+      hand.style.transform = `translateX(-50%) rotate(${angle}deg)`;
+      hand.classList.toggle('inner', inner);
+    }
+  }
+
+  function applyTimePickerInput() {
+    const input = $('#time-picker-input');
+    if (!input || !input.value) return;
+    const parsed = parseTimeParts(input.value);
+    timePickerState.hour = parsed.hour;
+    timePickerState.minute = parsed.minute;
+  }
+
+  function applyTimePicker() {
+    if (timePickerState.inputMode) applyTimePickerInput();
+    const time = `${pad2(timePickerState.hour)}:${pad2(timePickerState.minute)}`;
+    applySelectedTime(time);
+    renderDatePicker();
+    openModal('modal-date');
+  }
+
+  function cancelTimePicker() {
+    renderDatePicker();
+    openModal('modal-date');
   }
 
   /* ---------- List and tag pickers ---------- */
@@ -2068,11 +2667,87 @@
       case 'open-date-picker':
         openDateModal(element.dataset.target || 'due');
         return true;
-      case 'date-quick':
-        handleDateQuick(element);
+      case 'date-cal-prev':
+        datePickerState.viewMonth -= 1;
+        if (datePickerState.viewMonth < 0) {
+          datePickerState.viewMonth = 11;
+          datePickerState.viewYear -= 1;
+        }
+        renderDatePicker();
+        return true;
+      case 'date-cal-next':
+        datePickerState.viewMonth += 1;
+        if (datePickerState.viewMonth > 11) {
+          datePickerState.viewMonth = 0;
+          datePickerState.viewYear += 1;
+        }
+        renderDatePicker();
+        return true;
+      case 'date-pick-day':
+        setDatePickerDay(element.dataset.date || '');
+        if (datePickerState.target === 'start') datePickerState.mode = 'absolute';
+        renderDatePicker();
+        return true;
+      case 'date-shortcut':
+        handleDateShortcut(element);
+        return true;
+      case 'time-shortcut':
+        handleTimeShortcut(element);
+        return true;
+      case 'time-open':
+        openTimePicker();
+        return true;
+      case 'date-toggle-input':
+        toggleDateInputMode();
         return true;
       case 'date-apply':
         applyDateModal();
+        return true;
+      case 'time-select-hour':
+        timePickerState.selectorMode = 'hour';
+        renderTimePicker();
+        return true;
+      case 'time-select-minute':
+        timePickerState.selectorMode = 'minute';
+        renderTimePicker();
+        return true;
+      case 'time-dial-pick': {
+        const value = Number(element.dataset.value);
+        if (timePickerState.selectorMode === 'hour') {
+          if (settings.use24Hour) {
+            timePickerState.hour = value;
+          } else {
+            const isPm = timePickerState.hour >= 12;
+            timePickerState.hour = (value % 12) + (isPm ? 12 : 0);
+          }
+          timePickerState.selectorMode = 'minute';
+        } else {
+          timePickerState.minute = value;
+        }
+        renderTimePicker();
+        return true;
+      }
+      case 'time-ampm': {
+        const isAm = element.dataset.ampm === 'am';
+        if (isAm && timePickerState.hour >= 12) timePickerState.hour -= 12;
+        if (!isAm && timePickerState.hour < 12) timePickerState.hour += 12;
+        renderTimePicker();
+        return true;
+      }
+      case 'time-toggle-input':
+        if (timePickerState.inputMode) {
+          applyTimePickerInput();
+          timePickerState.inputMode = false;
+        } else {
+          timePickerState.inputMode = true;
+        }
+        renderTimePicker();
+        return true;
+      case 'time-apply':
+        applyTimePicker();
+        return true;
+      case 'time-cancel':
+        cancelTimePicker();
         return true;
       case 'remove-reminder': {
         const reminders = getReminders();
@@ -2249,6 +2924,19 @@
   document.addEventListener('change', (event) => {
     const target = event.target;
     if (!target || !target.matches) return;
+    if (target.id === 'date-modal-date') {
+      if (target.value) {
+        setDatePickerDay(target.value);
+        if (datePickerState.target === 'start') datePickerState.mode = 'absolute';
+        renderDatePicker();
+      }
+      return;
+    }
+    if (target.id === 'time-picker-input') {
+      applyTimePickerInput();
+      renderTimePicker();
+      return;
+    }
     if (target.matches('[data-account-interval]')) {
       updateAccountInterval(target);
       return;
@@ -2349,6 +3037,7 @@
     if (form) {
       applyNewTaskDefaults();
       refreshEditorDueDisplay();
+      refreshEditorStartDisplay();
       if ($('#reminders-list')) renderReminderRows(getReminders());
       initializeSubtaskPreviewBaseline();
     }

@@ -61,6 +61,12 @@ with the sample data.
 - Editor pane for title, list, start date, due date, reminders, repeat rule,
   tags, priority, description and editable subtasks. Subtask additions, edits,
   completion toggles and removals preview in the main list immediately.
+- Start date and due date bottom sheets modeled on the mobile app: calendar
+  month navigation, date shortcuts (Today, Tomorrow, Next weekday, Due date,
+  Due time, Day before due, Week before due, No date), time shortcuts (Morning,
+  Afternoon, Evening, Night, Pick time, No time), a clock dial and keyboard
+  time picker dialog, and calendar/date input mode toggle. Relative start dates
+  resolve against the due date and stay linked when the due date changes.
 - Bottom floating toolbar with drawer, sort, search and add actions, plus a
   completion snackbar with Undo.
 - Search across all tasks and a drawer filter for lists, tags and places.

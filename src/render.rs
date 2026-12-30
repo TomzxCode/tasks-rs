@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::models::{CalDavAccount, Place, Tag, Task, TaskList};
 use crate::view::{
     build_url, compute_counts, content_color, due_display, format_time_12, group_bucket,
-    is_recurring, parse_date, recurrence_display, reminder_display, row_due_label,
+    is_recurring, normalize_start_relative, parse_date, recurrence_display, reminder_display, row_due_label,
     sort_tasks_by, start_display, today, url_encode, Counts, SortSettings, View,
 };
 
@@ -1094,6 +1094,8 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
         .or(default_due);
     let due_time = task.and_then(|task| task.due_time.clone());
     let start_date = task.and_then(|task| task.start_date.clone());
+    let start_time = task.and_then(|task| task.start_time.clone());
+    let start_relative = task.and_then(|task| task.start_relative.clone());
     let priority = task.map(|task| task.priority).unwrap_or(0);
     let completed = task.map(|task| task.completed).unwrap_or(false);
     let recurrence = task.and_then(|task| task.recurrence.clone());
@@ -1132,7 +1134,21 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
     subtasks.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
 
     let due_value = due_display(due_date.as_deref(), due_time.as_deref(), data.today);
-    let start_value = start_display(start_date.as_deref(), data.today);
+    let start_value = start_display(
+        start_date.as_deref(),
+        start_time.as_deref(),
+        start_relative.as_deref(),
+        due_date.as_deref(),
+        due_time.as_deref(),
+        data.today,
+    );
+    let start_missing_due = normalize_start_relative(start_relative.as_deref()).is_some()
+        && due_date.is_none();
+    let start_overdue = start_missing_due
+        || start_date
+            .as_deref()
+            .and_then(parse_date)
+            .is_some_and(|date| date < data.today);
     let due_overdue = !completed
         && due_date
             .as_deref()
@@ -1140,7 +1156,8 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
             .is_some_and(|date| date < data.today);
     let repeat_value = recurrence_display(recurrence.as_deref());
     let has_due = due_date.is_some();
-    let has_start = start_date.is_some();
+    let has_start = start_date.is_some()
+        || normalize_start_relative(start_relative.as_deref()).is_some();
     let has_recurrence = recurrence.as_deref().is_some_and(|v| !v.is_empty());
 
     let mut tag_chips: Vec<Markup> = Vec::new();
@@ -1187,6 +1204,8 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
             input type="hidden" name="due_date" id="editor-due-date" value=(due_date.clone().unwrap_or_default());
             input type="hidden" name="due_time" id="editor-due-time" value=(due_time.clone().unwrap_or_default());
             input type="hidden" name="start_date" id="editor-start-date" value=(start_date.clone().unwrap_or_default());
+            input type="hidden" name="start_time" id="editor-start-time" value=(start_time.clone().unwrap_or_default());
+            input type="hidden" name="start_relative" id="editor-start-relative" value=(start_relative.clone().unwrap_or_default());
             input type="hidden" name="recurrence" id="editor-recurrence" value=(recurrence.clone().unwrap_or_default());
             input type="hidden" name="completed" id="editor-completed" value=(if completed { "true" } else { "false" });
             input type="hidden" name="tags" id="editor-tags" value=(tags_csv);
@@ -1205,13 +1224,13 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
                         }
                     }
 
-                    button type="button" class="edit-card edit-row" data-action="open-date-picker" data-target="start" id="editor-start-row" {
+                    button type="button" class=(if start_overdue { "edit-card edit-row error" } else { "edit-card edit-row" }) data-action="open-date-picker" data-target="start" id="editor-start-row" {
                         span class="icon-chip" {
                             (sym("event", false))
                         }
                         span class="edit-text" {
                             span class="edit-label" { "Start date" }
-                            span class=(if has_start { "edit-value" } else { "edit-value muted" }) id="editor-start-value" { (start_value) }
+                            span class=(if start_overdue { "edit-value error-text" } else if has_start { "edit-value" } else { "edit-value muted" }) id="editor-start-value" { (start_value) }
                         }
                     }
 
@@ -1314,37 +1333,77 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
 fn render_modals(data: &PageData) -> Markup {
     html! {
         div class="modal-backdrop" id="modal-backdrop" hidden {
-            div class="modal-card" id="modal-date" hidden {
-                div class="modal-header" { h2 id="date-modal-title" { "Due date" } }
-                div class="modal-body" {
-                    div class="option-list" {
-                        button type="button" class="option-row" data-action="date-quick" data-offset="0" {
-                            (sym("today", false))
-                            span { "Today" }
-                        }
-                        button type="button" class="option-row" data-action="date-quick" data-offset="1" {
-                            (sym("schedule", false))
-                            span { "Tomorrow" }
-                        }
-                        button type="button" class="option-row" data-action="date-quick" data-offset="7" {
-                            (sym("next_week", false))
-                            span { "Next week" }
-                        }
-                        button type="button" class="option-row" id="date-modal-clear" data-action="date-quick" data-clear="true" {
-                            (sym("block", false))
-                            span { "No date" }
-                        }
+            div class="modal-card date-sheet" id="modal-date" hidden {
+                div class="sort-grabber" aria-hidden="true" {}
+                div class="date-sheet-scroll" {
+                    div class="date-shortcuts-row" {
+                        div class="date-shortcuts-col" id="date-shortcuts" {}
+                        div class="time-shortcuts-col" id="time-shortcuts" {}
                     }
-                    div class="date-inputs" {
+                    div class="date-picker-area" id="date-picker-area" {
+                        div class="date-picker-header" {
+                            button type="button" class="icon-btn" data-action="date-cal-prev" aria-label="Previous month" {
+                                (sym("chevron_left", false))
+                            }
+                            div class="date-picker-month" id="date-picker-month" {}
+                            button type="button" class="icon-btn" data-action="date-cal-next" aria-label="Next month" {
+                                (sym("chevron_right", false))
+                            }
+                        }
+                        div class="date-weekdays" {
+                            @for weekday in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] {
+                                span { (weekday) }
+                            }
+                        }
+                        div class="date-grid" id="date-grid" {}
+                    }
+                    div class="date-input-area" id="date-input-area" hidden {
                         label class="field-label" for="date-modal-date" { "Date" }
                         input type="date" id="date-modal-date" class="text-input";
-                        label class="field-label" for="date-modal-time" { "Time" }
-                        input type="time" id="date-modal-time" class="text-input";
                     }
                 }
-                div class="modal-footer" {
+                div class="date-sheet-footer" {
+                    button type="button" class="icon-btn" id="date-input-toggle" data-action="date-toggle-input" aria-label="Switch input mode" {
+                        (sym("keyboard", false))
+                    }
+                    div class="date-footer-spacer" {}
                     button type="button" class="btn-text" data-close-modal { "Cancel" }
-                    button type="button" class="btn-filled" data-action="date-apply" { "Set" }
+                    button type="button" class="btn-text" data-action="date-apply" { "OK" }
+                }
+            }
+
+            div class="modal-card time-dialog" id="modal-time" hidden {
+                div class="modal-header" {
+                    h2 { "Select time" }
+                }
+                div class="modal-body time-body" {
+                    div class="time-display" {
+                        button type="button" class="time-display-part" id="time-hour-display" data-action="time-select-hour" {}
+                        span class="time-colon" { ":" }
+                        button type="button" class="time-display-part" id="time-minute-display" data-action="time-select-minute" {}
+                        div class="time-ampm" id="time-ampm" hidden {
+                            button type="button" class="time-ampm-btn" data-action="time-ampm" data-ampm="am" { "AM" }
+                            button type="button" class="time-ampm-btn" data-action="time-ampm" data-ampm="pm" { "PM" }
+                        }
+                    }
+                    div class="time-dial-wrap" id="time-dial-wrap" {
+                        div class="time-dial" id="time-dial" {
+                            div class="time-dial-numbers" id="time-dial-numbers" {}
+                            div class="time-dial-hand" id="time-dial-hand" {}
+                            div class="time-dial-center" {}
+                        }
+                    }
+                    div class="time-input-area" id="time-input-area" hidden {
+                        input type="time" id="time-picker-input" class="text-input";
+                    }
+                }
+                div class="modal-footer time-footer" {
+                    button type="button" class="icon-btn" id="time-input-toggle" data-action="time-toggle-input" aria-label="Switch input mode" {
+                        (sym("keyboard", false))
+                    }
+                    div class="date-footer-spacer" {}
+                    button type="button" class="btn-text" data-action="time-cancel" { "Cancel" }
+                    button type="button" class="btn-text" data-action="time-apply" { "OK" }
                 }
             }
 
