@@ -60,9 +60,12 @@ with the sample data.
   upstream color picker, stored in `localStorage`.
 - Responsive layout: three panes on wide screens, an off-canvas drawer and a
   full screen editor on narrow screens.
-- CalDAV sync: connect an account from Settings > Look and feel >
-  Synchronization, discover VTODO calendars as task lists, and sync them with
-  the drawer or account sync buttons.
+- App settings screen with Look and feel, Task defaults, Task list options,
+  Task edit screen, Date and time, Navigation drawer, Synchronization,
+  Backups, Advanced and About.
+- CalDAV sync: connect an account from Settings > Synchronization, discover
+  VTODO calendars as task lists, and sync them with the drawer or account sync
+  buttons.
 
 ## CalDAV sync
 
@@ -83,8 +86,8 @@ for each one. Sync runs automatically in a background worker:
   queue the affected list. After a short debounce (400 ms by default), the
   worker pushes the change without blocking the request.
 - Each account has its own pull refresh interval, set in the Add CalDAV account
-  dialog or changed later from the account row in Settings > Look and feel >
-  Synchronization. Options range from Manual only to 1 day, with 30 seconds as
+  dialog or changed later from the account row in Settings > Synchronization.
+  Options range from Manual only to 1 day, with 30 seconds as
   the default for new accounts.
 - The worker pulls each account when its interval elapses, starting with
   accounts that have a non-manual interval. Manual-only accounts still receive
@@ -103,6 +106,31 @@ for each one. Sync runs automatically in a background worker:
 
 Reminders and collapsed subtask state stay local. Deleting a CalDAV list in
 the app or removing an account removes the local copy only, not remote tasks.
+
+## App settings
+
+Open Settings with the gear icon in the sidebar. On wide screens the settings
+list and detail pane sit side by side; on narrow screens selecting a category
+opens its detail page with a back arrow.
+
+- Look and feel: System default, Light, Dark and Black themes, the 40 preset
+  theme colors, and Open last viewed list.
+- Task defaults: default list, priority, due date and repeat rule for new
+  tasks.
+- Task list options: show or hide notes, tag chips and place chips.
+- Task edit screen: show or hide reminders, repeat, tags, priority,
+  description and subtasks.
+- Date and time: 12-hour or 24-hour clock.
+- Navigation drawer: show or hide each filter, and the Tags, Places and Lists
+  sections.
+- Synchronization: CalDAV accounts, per-account pull intervals, sync now and
+  add account.
+- Backups: export lists, tags, places and tasks as JSON.
+- Advanced: clear completed tasks and reset local preferences.
+- About: version and links to tasks.org and tasks/tasks.
+
+Preferences are stored in `localStorage` for the current browser. Account
+settings and tasks live in SQLite.
 
 ## Layout
 

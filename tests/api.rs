@@ -415,3 +415,77 @@ async fn task_titles_are_html_escaped() {
     assert!(!page.contains("<script>alert('x')</script>"));
     assert!(page.contains("&lt;script&gt;alert"));
 }
+
+#[tokio::test]
+async fn settings_pages_render() {
+    let app = test_app();
+    for (section, marker) in [
+        ("home", "Look and feel"),
+        ("look", "Theme color"),
+        ("defaults", "New task defaults"),
+        ("task-list", "Show tag chips"),
+        ("task-edit", "Show priority"),
+        ("date-time", "Use 24-hour time"),
+        ("navigation", "Show Tags"),
+        ("sync", "CalDAV accounts"),
+        ("backups", "Export backup"),
+        ("advanced", "Clear completed tasks"),
+        ("about", "tasks/tasks on GitHub"),
+    ] {
+        let (status, body) = request(
+            &app,
+            Method::GET,
+            &format!("/?view=list-1&settings={section}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "section {section}");
+        assert!(body.contains("settings-screen"), "section {section}");
+        assert!(body.contains(marker), "section {section} missing {marker}");
+    }
+}
+
+#[tokio::test]
+async fn backup_export_and_clear_completed_tasks() {
+    let app = test_app();
+    let (status, body) = request(&app, Method::GET, "/api/backup", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let backup = parse(&body);
+    assert_eq!(backup["version"], 1);
+    assert!(backup["lists"].as_array().unwrap().len() >= 4);
+    assert!(backup["tags"].as_array().unwrap().len() >= 5);
+    assert!(backup["places"].as_array().unwrap().len() >= 4);
+    assert!(backup["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|task| task["title"] == "Buy groceries"));
+    assert!(backup.get("password").is_none());
+    assert!(!body.contains("sync_interval_secs"));
+
+    let completed_before = backup["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|task| task["completed"] == true)
+        .count();
+    assert!(completed_before >= 2);
+    let (status, body) = request(&app, Method::POST, "/api/tasks/clear-completed", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(parse(&body)["deleted"].as_u64().unwrap() as usize, completed_before);
+    let (_, completed) = request(&app, Method::GET, "/?view=completed", None).await;
+    assert!(completed.contains("No tasks"));
+    assert!(!completed.contains("Water the plants"));
+    let (_, backup_body) = request(&app, Method::GET, "/api/backup", None).await;
+    let backup_after = parse(&backup_body);
+    assert!(!backup_after["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|task| task["completed"] == true));
+    assert!(!backup_after["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|task| task["title"] == "Water the plants"));
+}

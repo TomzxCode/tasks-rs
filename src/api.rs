@@ -59,6 +59,7 @@ impl IntoResponse for ApiError {
 pub fn api_router() -> Router<AppState> {
     Router::new()
         .route("/tasks", post(create_task))
+        .route("/tasks/clear-completed", post(clear_completed_tasks_handler))
         .route("/tasks/{id}", put(update_task).delete(delete_task_handler))
         .route("/tasks/{id}/toggle", post(toggle_task))
         .route("/tasks/{id}/toggle-subtasks", post(toggle_subtasks))
@@ -75,6 +76,7 @@ pub fn api_router() -> Router<AppState> {
         )
         .route("/caldav/sync", post(sync_caldav))
         .route("/caldav/status", get(caldav_status))
+        .route("/backup", get(backup_export))
 }
 
 async fn create_task(
@@ -356,4 +358,39 @@ async fn update_caldav_account(
         Some(account) => Ok(Json(account)),
         None => Err(ApiError::not_found("CalDAV account not found")),
     }
+}
+
+async fn backup_export(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    let lists = db::all_lists(&conn)?;
+    let tags = db::all_tags(&conn)?;
+    let places = db::all_places(&conn)?;
+    let tasks = db::all_tasks(&conn)?;
+    Ok(Json(json!({
+        "version": 1,
+        "exported_at": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+        "lists": lists,
+        "tags": tags,
+        "places": places,
+        "tasks": tasks,
+    })))
+}
+
+async fn clear_completed_tasks_handler(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (deleted, list_ids) = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| ApiError::internal("database lock poisoned"))?;
+        db::clear_completed_tasks(&conn)?
+    };
+    for list_id in list_ids {
+        state.request_sync(list_id);
+    }
+    Ok(Json(json!({ "deleted": deleted })))
 }

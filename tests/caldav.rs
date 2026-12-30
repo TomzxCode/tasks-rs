@@ -571,7 +571,12 @@ async fn caldav_settings_modal_lists_accounts_after_connect() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let (_, page) = send(&router, Method::GET, "/?view=list-1", None).await;
+    let (_, home) = send(&router, Method::GET, "/?view=list-1&settings=home", None).await;
+    assert!(home.contains("settings-screen"));
+    assert!(home.contains("Add account"));
+    assert!(home.contains("Look and feel"));
+    assert!(home.contains("Synchronization"));
+    let (_, page) = send(&router, Method::GET, "/?view=list-1&settings=sync", None).await;
     assert!(page.contains("Synchronization"));
     assert!(page.contains("Add CalDAV account"));
     assert!(page.contains("sync-all"));

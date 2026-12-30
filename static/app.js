@@ -1,7 +1,33 @@
 (() => {
   'use strict';
 
-  const DEFAULT_SETTINGS = { theme: 'system', color: '#2196F3' };
+  const DEFAULT_SETTINGS = {
+    theme: 'system',
+    color: '#2196F3',
+    openLastViewedList: false,
+    lastView: '',
+    defaultListId: '',
+    defaultPriority: 0,
+    defaultDue: 'none',
+    defaultRecurrence: '',
+    showNotes: true,
+    showTagChips: true,
+    showPlaceChips: true,
+    showReminders: true,
+    showRepeat: true,
+    showTags: true,
+    showPriority: true,
+    showDescription: true,
+    showSubtasks: true,
+    use24Hour: false,
+    navToday: true,
+    navUpcoming: true,
+    navAll: true,
+    navCompleted: true,
+    navTags: true,
+    navPlaces: true,
+    navLists: true,
+  };
   const SETTINGS_KEY = 'tasks-rs-settings';
   const SIDEBAR_KEY = 'tasks-rs-sidebar-collapsed';
   const SECTIONS_KEY = 'tasks-rs-sections';
@@ -18,6 +44,7 @@
   let entityModal = { entity: 'list', id: null, color: '#2196F3', icon: 'list' };
   let searchDebounce = null;
   let navSeq = 0;
+  let bootstrapped = false;
 
   function $(selector, root = document) {
     return root.querySelector(selector);
@@ -40,14 +67,32 @@
   }
 
   function loadSettings() {
+    const base = { ...DEFAULT_SETTINGS };
     try {
       const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-      return {
-        theme: ['system', 'light', 'dark'].includes(stored.theme) ? stored.theme : DEFAULT_SETTINGS.theme,
-        color: typeof stored.color === 'string' && stored.color ? stored.color : DEFAULT_SETTINGS.color,
-      };
+      if (!stored || typeof stored !== 'object') return base;
+      if (['system', 'light', 'dark', 'black'].includes(stored.theme)) base.theme = stored.theme;
+      if (typeof stored.color === 'string' && stored.color) base.color = stored.color;
+      if (typeof stored.openLastViewedList === 'boolean') base.openLastViewedList = stored.openLastViewedList;
+      if (typeof stored.lastView === 'string') base.lastView = stored.lastView;
+      if (stored.defaultListId != null) base.defaultListId = String(stored.defaultListId);
+      if (stored.defaultPriority != null) base.defaultPriority = Number(stored.defaultPriority) || 0;
+      if (['none', 'today', 'tomorrow', 'week'].includes(stored.defaultDue)) base.defaultDue = stored.defaultDue;
+      if (['', 'daily', 'weekly', 'monthly', 'yearly'].includes(stored.defaultRecurrence)) {
+        base.defaultRecurrence = stored.defaultRecurrence || '';
+      }
+      const booleans = [
+        'showNotes', 'showTagChips', 'showPlaceChips',
+        'showReminders', 'showRepeat', 'showTags', 'showPriority', 'showDescription', 'showSubtasks',
+        'use24Hour',
+        'navToday', 'navUpcoming', 'navAll', 'navCompleted', 'navTags', 'navPlaces', 'navLists',
+      ];
+      for (const key of booleans) {
+        if (typeof stored[key] === 'boolean') base[key] = stored[key];
+      }
+      return base;
     } catch (error) {
-      return { ...DEFAULT_SETTINGS };
+      return base;
     }
   }
 
@@ -89,7 +134,7 @@
   /* ---------- Theme and accent color ---------- */
 
   function effectiveDark() {
-    if (settings.theme === 'dark') return true;
+    if (settings.theme === 'dark' || settings.theme === 'black') return true;
     if (settings.theme === 'light') return false;
     return window.matchMedia('(prefers-color-scheme: dark)').matches;
   }
@@ -161,7 +206,7 @@
 
   function applySettings() {
     const root = document.documentElement;
-    if (settings.theme === 'light' || settings.theme === 'dark') {
+    if (settings.theme === 'light' || settings.theme === 'dark' || settings.theme === 'black') {
       root.dataset.theme = settings.theme;
     } else {
       delete root.dataset.theme;
@@ -196,6 +241,139 @@
     $all('#settings-colors .color-swatch').forEach((swatch) => {
       swatch.classList.toggle('selected', (swatch.dataset.color || '').toUpperCase() === currentColor);
     });
+  }
+
+  function syncSettingsControls() {
+    $all('[data-setting]').forEach((control) => {
+      const key = control.dataset.setting;
+      if (!key) return;
+      if (control.type === 'checkbox') {
+        control.checked = Boolean(settings[key]);
+      } else {
+        const value = settings[key] == null ? '' : String(settings[key]);
+        control.value = value;
+        if (control.tagName === 'SELECT' && control.value !== value) control.value = '';
+      }
+    });
+  }
+
+  function applyNavigationVisibility() {
+    const filters = [
+      ['navToday', 'view=today'],
+      ['navUpcoming', 'view=upcoming'],
+      ['navAll', 'view=all'],
+      ['navCompleted', 'view=completed'],
+    ];
+    filters.forEach(([key, needle]) => {
+      const hide = !settings[key];
+      $all('.drawer-filter-item').forEach((item) => {
+        if ((item.getAttribute('href') || '').includes(needle)) {
+          item.dataset.navHidden = hide ? '1' : '0';
+          item.hidden = hide;
+        }
+      });
+    });
+    const groups = [
+      ['navTags', 'tags'],
+      ['navPlaces', 'places'],
+      ['navLists', 'lists'],
+    ];
+    groups.forEach(([key, groupName]) => {
+      const group = $(`.drawer-group[data-group="${groupName}"]`);
+      if (group) {
+        const hide = !settings[key];
+        group.dataset.navHidden = hide ? '1' : '0';
+        group.hidden = hide;
+      }
+    });
+  }
+
+  function refreshEditorDueDisplay() {
+    const value = $('#editor-due-value');
+    if (!value) return;
+    const date = $('#editor-due-date')?.value || '';
+    const time = $('#editor-due-time')?.value || '';
+    const row = $('#editor-due-row');
+    value.textContent = date ? dueDisplay(date, time) : 'No due date';
+    const overdue = Boolean(date) && dayDiff(date, todayStr()) < 0;
+    value.classList.toggle('muted', !date);
+    value.classList.toggle('error-text', overdue);
+    if (row) {
+      row.classList.toggle('error', overdue);
+      row.style.setProperty('--row-tint', overdue ? 'var(--error)' : '');
+    }
+  }
+
+  function refreshEditorRecurrenceDisplay() {
+    const value = $('#editor-recurrence-value');
+    if (!value) return;
+    const recurrence = $('#editor-recurrence')?.value || '';
+    value.textContent = RECURRENCE_LABELS[recurrence] || recurrence;
+    value.classList.toggle('muted', !recurrence);
+  }
+
+  function applyTimeFormat() {
+    $all('[data-format-time]').forEach((element) => {
+      const raw = element.dataset.formatTime;
+      if (raw) element.textContent = formatClockTime(raw);
+    });
+    if (getForm()) {
+      refreshEditorDueDisplay();
+      if ($('#reminders-list')) renderReminderRows(getReminders());
+    }
+  }
+
+  function applyClientSettings() {
+    applySettings();
+    syncSettingsControls();
+    const root = document.documentElement;
+    root.classList.toggle('hide-notes', !settings.showNotes);
+    root.classList.toggle('hide-tag-chips', !settings.showTagChips);
+    root.classList.toggle('hide-place-chips', !settings.showPlaceChips);
+    root.classList.toggle('hide-editor-reminders', !settings.showReminders);
+    root.classList.toggle('hide-editor-repeat', !settings.showRepeat);
+    root.classList.toggle('hide-editor-tags', !settings.showTags);
+    root.classList.toggle('hide-editor-priority', !settings.showPriority);
+    root.classList.toggle('hide-editor-description', !settings.showDescription);
+    root.classList.toggle('hide-editor-subtasks', !settings.showSubtasks);
+    applyNavigationVisibility();
+    applyTimeFormat();
+  }
+
+  function applyNewTaskDefaults() {
+    const form = getForm();
+    if (!form || form.dataset.new !== 'true') return;
+    const app = getApp();
+    const view = app ? app.dataset.view : '';
+    if (settings.defaultListId && !view.startsWith('list-')) {
+      const list = state.lists.find((item) => String(item.id) === String(settings.defaultListId));
+      if (list) {
+        setEditorValue('#editor-list-id', list.id);
+        const name = $('#editor-list-name');
+        if (name) name.textContent = list.name;
+        const icon = $('#editor-list-icon');
+        if (icon) icon.style.setProperty('--row-tint', list.color);
+        const glyph = $('#editor-list-icon-glyph');
+        if (glyph) glyph.textContent = list.icon;
+      }
+    }
+    const priority = Number(settings.defaultPriority || 0);
+    if (priority && Number($('#editor-priority')?.value || 0) === 0) {
+      setPriority(String(priority));
+    }
+    if (settings.defaultDue && settings.defaultDue !== 'none' && !$('#editor-due-date')?.value) {
+      const offsets = { today: 0, tomorrow: 1, week: 7 };
+      const offset = offsets[settings.defaultDue];
+      if (offset !== undefined) {
+        setEditorValue('#editor-due-date', addDays(todayStr(), offset));
+        setEditorValue('#editor-due-time', '');
+        refreshEditorDueDisplay();
+      }
+    }
+    if (settings.defaultRecurrence && !$('#editor-recurrence')?.value) {
+      setEditorValue('#editor-recurrence', settings.defaultRecurrence);
+      refreshEditorRecurrenceDisplay();
+    }
   }
 
   /* ---------- Local date helpers ---------- */
@@ -244,11 +422,14 @@
     return date.year === baseDate.year ? label : `${label}, ${date.year}`;
   }
 
-  function formatTime12(value) {
+  function formatClockTime(value) {
     if (!value) return '';
     const [hourRaw, minuteRaw] = value.split(':').map(Number);
     const hour = (hourRaw || 0) % 24;
     const minute = minuteRaw || 0;
+    if (settings.use24Hour) {
+      return `${pad2(hour)}:${pad2(minute)}`;
+    }
     const suffix = hour < 12 ? 'AM' : 'PM';
     const displayHour = hour % 12 === 0 ? 12 : hour % 12;
     return `${displayHour}:${pad2(minute)} ${suffix}`;
@@ -257,14 +438,14 @@
   function dueDisplay(date, time) {
     if (!date) return 'No due date';
     const base = humanDate(date);
-    return time ? `${base} at ${formatTime12(time)}` : base;
+    return time ? `${base} at ${formatClockTime(time)}` : base;
   }
 
   function reminderDisplay(value) {
     const [date, time] = value.split('T');
     if (!date) return value;
     const base = humanDate(date);
-    return time ? `${base} at ${formatTime12(time)}` : base;
+    return time ? `${base} at ${formatClockTime(time)}` : base;
   }
 
   /* ---------- Sidebar state ---------- */
@@ -811,18 +992,7 @@
     if (dateModalTarget === 'due') {
       setEditorValue('#editor-due-date', date || '');
       setEditorValue('#editor-due-time', date ? time || '' : '');
-      const value = $('#editor-due-value');
-      const row = $('#editor-due-row');
-      if (value) {
-        value.textContent = dueDisplay(date, time);
-        const overdue = Boolean(date) && dayDiff(date, todayStr()) < 0;
-        value.classList.toggle('muted', !date);
-        value.classList.toggle('error-text', overdue);
-        if (row) {
-          row.classList.toggle('error', overdue);
-          row.style.setProperty('--row-tint', overdue ? 'var(--error)' : '');
-        }
-      }
+      refreshEditorDueDisplay();
     } else if (dateModalTarget === 'start') {
       setEditorValue('#editor-start-date', date || '');
       const value = $('#editor-start-value');
@@ -976,11 +1146,7 @@
 
   function setRecurrence(value) {
     setEditorValue('#editor-recurrence', value || '');
-    const display = $('#editor-recurrence-value');
-    if (display) {
-      display.textContent = RECURRENCE_LABELS[value || ''] || value;
-      display.classList.toggle('muted', !value);
-    }
+    refreshEditorRecurrenceDisplay();
     closeModal();
   }
 
@@ -1256,6 +1422,66 @@
     }
   }
 
+  async function exportBackup() {
+    try {
+      const response = await fetch('/api/backup');
+      if (!response.ok) throw new Error('export failed');
+      const data = await response.json();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `tasks-backup-${todayStr()}.json`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      showSnackbar('Backup downloaded');
+    } catch (error) {
+      showSnackbar('Could not export backup');
+      console.error(error);
+    }
+  }
+
+  function clearCompletedTasks() {
+    openConfirm(
+      'Clear completed tasks?',
+      'Completed tasks will be deleted. CalDAV deletions sync automatically.',
+      'Clear',
+      async () => {
+        try {
+          const response = await fetch('/api/tasks/clear-completed', { method: 'POST' });
+          if (!response.ok) throw new Error('clear failed');
+          const data = await response.json();
+          await navigate(window.location.pathname + window.location.search, 'replace', {
+            skipSave: true,
+          });
+          const count = Number(data.deleted || 0);
+          showSnackbar(`Cleared ${count} completed task${count === 1 ? '' : 's'}`);
+        } catch (error) {
+          showSnackbar('Could not clear completed tasks');
+          console.error(error);
+        }
+      },
+    );
+  }
+
+  function resetSettings() {
+    openConfirm(
+      'Reset local preferences?',
+      'Theme, defaults and display options in this browser will be reset.',
+      'Reset',
+      () => {
+        try {
+          localStorage.removeItem(SETTINGS_KEY);
+        } catch (error) {}
+        settings = loadSettings();
+        applyClientSettings();
+        showSnackbar('Local preferences reset');
+      },
+    );
+  }
+
   function removeAccount(button) {
     const id = button.dataset.id;
     const name = button.dataset.name || 'this account';
@@ -1405,11 +1631,12 @@
       let visibleCount = 0;
       $all('.drawer-filter-item', group).forEach((item) => {
         const name = (item.dataset.name || '').toLowerCase();
-        const visible = !needle || name.includes(needle);
+        const navHidden = item.dataset.navHidden === '1';
+        const visible = !navHidden && (!needle || name.includes(needle));
         item.hidden = !visible;
         if (visible) visibleCount += 1;
       });
-      group.hidden = Boolean(needle) && visibleCount === 0;
+      group.hidden = group.dataset.navHidden === '1' || (Boolean(needle) && visibleCount === 0);
     });
   }
 
@@ -1466,10 +1693,12 @@
       case 'close-sidebar-search':
         closeSidebarSearch();
         return true;
-      case 'open-settings':
-        updateSettingsSelection();
-        openModal('modal-settings');
+      case 'open-settings': {
+        const params = new URLSearchParams(window.location.search);
+        params.set('settings', 'home');
+        navigate('/?' + params.toString());
         return true;
+      }
       case 'set-theme':
         settings.theme = element.dataset.themeValue || 'system';
         saveSettings();
@@ -1605,6 +1834,15 @@
       case 'remove-account':
         removeAccount(element);
         return true;
+      case 'export-backup':
+        exportBackup();
+        return true;
+      case 'clear-completed':
+        clearCompletedTasks();
+        return true;
+      case 'reset-settings':
+        resetSettings();
+        return true;
       case 'open-new-entity':
         openEntityModal(element.dataset.entity || 'list', null);
         return true;
@@ -1676,7 +1914,7 @@
       anchor.target !== '_blank'
     ) {
       const href = anchor.getAttribute('href');
-      if (href && !href.startsWith('http') && !href.startsWith('#')) {
+      if (href && !href.startsWith('#') && !/^[a-z][a-z0-9+.-]*:/i.test(href)) {
         event.preventDefault();
         navigate(href);
         return;
@@ -1717,8 +1955,21 @@
 
   document.addEventListener('change', (event) => {
     const target = event.target;
-    if (target && target.matches && target.matches('[data-account-interval]')) {
+    if (!target || !target.matches) return;
+    if (target.matches('[data-account-interval]')) {
       updateAccountInterval(target);
+      return;
+    }
+    if (target.matches('[data-setting]')) {
+      const key = target.dataset.setting;
+      if (!key) return;
+      let value;
+      if (target.type === 'checkbox') value = target.checked;
+      else if (key === 'defaultPriority') value = Number(target.value) || 0;
+      else value = target.value;
+      settings[key] = value;
+      saveSettings();
+      applyClientSettings();
     }
   });
 
@@ -1764,12 +2015,34 @@
   function initPage() {
     loadState();
     applySidebarState();
-    applySettings();
+    applyClientSettings();
     applyDrawerGroupState();
     applySectionState();
     $all('#editor-title, #editor-notes').forEach(autosize);
     const app = getApp();
     const view = app ? app.dataset.view : '';
+    if (
+      !bootstrapped &&
+      !new URLSearchParams(window.location.search).has('view') &&
+      settings.openLastViewedList &&
+      settings.lastView
+    ) {
+      bootstrapped = true;
+      navigate('/?view=' + encodeURIComponent(settings.lastView), 'replace');
+      return;
+    }
+    bootstrapped = true;
+    const onSettings = Boolean(app && app.classList.contains('settings-app'));
+    if (!onSettings && view && view !== 'search' && settings.lastView !== view) {
+      settings.lastView = view;
+      saveSettings();
+    }
+    const form = getForm();
+    if (form) {
+      applyNewTaskDefaults();
+      refreshEditorDueDisplay();
+      if ($('#reminders-list')) renderReminderRows(getReminders());
+    }
     if (view === 'search') {
       const search = $('#search-input');
       if (search) {
@@ -1779,12 +2052,9 @@
           search.setSelectionRange(length, length);
         } catch (error) {}
       }
-    } else {
-      const form = getForm();
-      if (form && form.dataset.new === 'true') {
-        const title = $('#editor-title');
-        if (title) title.focus();
-      }
+    } else if (form && form.dataset.new === 'true') {
+      const title = $('#editor-title');
+      if (title) title.focus();
     }
   }
 

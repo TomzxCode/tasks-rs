@@ -1453,3 +1453,29 @@ pub fn set_task_parent(conn: &Connection, task_id: i64, parent_id: Option<i64>) 
     )?;
     Ok(())
 }
+
+pub fn clear_completed_tasks(conn: &Connection) -> rusqlite::Result<(usize, Vec<i64>)> {
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM tasks WHERE deleted = 0 AND completed = 1 ORDER BY id DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        rows
+    };
+    let mut deleted = 0usize;
+    let mut list_ids = Vec::new();
+    for id in ids {
+        let Some(task) = get_task(conn, id)? else {
+            continue;
+        };
+        if delete_task(conn, id)? {
+            deleted += 1;
+            if !list_ids.contains(&task.list_id) {
+                list_ids.push(task.list_id);
+            }
+        }
+    }
+    Ok((deleted, list_ids))
+}

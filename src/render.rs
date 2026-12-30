@@ -7,9 +7,9 @@ use serde::Deserialize;
 
 use crate::models::{CalDavAccount, Place, Tag, Task, TaskList};
 use crate::view::{
-    bucket_for, build_url, compute_counts, content_color, due_display, parse_date,
-    recurrence_display, reminder_display, row_due_label, sort_tasks, start_display,
-    task_matches_view, today, Counts, View,
+    bucket_for, build_url, compute_counts, content_color, due_display, format_time_12,
+    parse_date, recurrence_display, reminder_display, row_due_label, sort_tasks, start_display,
+    task_matches_view, today, url_encode, Counts, View,
 };
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -22,6 +22,8 @@ pub struct PageQuery {
     pub task: Option<String>,
     #[serde(default)]
     pub sort: Option<String>,
+    #[serde(default)]
+    pub settings: Option<String>,
 }
 
 pub struct PageData {
@@ -188,6 +190,33 @@ fn new_task_url(data: &PageData) -> String {
     )
 }
 
+fn settings_url(data: &PageData, section: &str) -> String {
+    let base = build_url(
+        &data.view.raw(),
+        current_q(data),
+        data.query.task.as_deref(),
+        Some(&data.sort),
+    );
+    format!("{base}&settings={}", url_encode(section))
+}
+
+fn back_from_settings_url(data: &PageData) -> String {
+    build_url(
+        &data.view.raw(),
+        current_q(data),
+        data.query.task.as_deref(),
+        Some(&data.sort),
+    )
+}
+
+fn normalize_settings_section(raw: &str) -> String {
+    match raw {
+        "look" | "defaults" | "task-list" | "task-edit" | "date-time" | "navigation"
+        | "sync" | "backups" | "advanced" | "about" => raw.to_string(),
+        _ => "home".to_string(),
+    }
+}
+
 fn find_list<'a>(data: &'a PageData, id: i64) -> Option<&'a TaskList> {
     data.lists.iter().find(|item| item.id == id)
 }
@@ -201,24 +230,6 @@ fn find_place<'a>(data: &'a PageData, id: i64) -> Option<&'a Place> {
 }
 
 fn render_app(data: &PageData) -> Markup {
-    let editor_task = match data.query.task.as_deref() {
-        Some("new") => Some(None),
-        Some(id) => id
-            .parse::<i64>()
-            .ok()
-            .and_then(|id| data.tasks.iter().find(|task| task.id == id))
-            .map(Some),
-        None => None,
-    };
-    let has_editor = editor_task.is_some();
-    let mut app_class = String::from("app");
-    if has_editor {
-        app_class.push_str(" editor-open");
-    }
-    if data.view == View::Search {
-        app_class.push_str(" search-view");
-    }
-
     let bootstrap = serde_json::json!({
         "lists": data.lists,
         "tags": data.tags,
@@ -229,6 +240,49 @@ fn render_app(data: &PageData) -> Markup {
     })
     .to_string()
     .replace("</", "<\\/");
+
+    let settings_section = data
+        .query
+        .settings
+        .as_deref()
+        .map(normalize_settings_section);
+
+    let (app_class, app_body) = if let Some(section) = settings_section {
+        let body = html! {
+            div class="settings-screen" data-section=(section) {
+                (render_settings_nav(data, &section))
+                (render_settings_detail(data, &section))
+            }
+        };
+        ("app settings-app".to_string(), body)
+    } else {
+        let editor_task = match data.query.task.as_deref() {
+            Some("new") => Some(None),
+            Some(id) => id
+                .parse::<i64>()
+                .ok()
+                .and_then(|id| data.tasks.iter().find(|task| task.id == id))
+                .map(Some),
+            None => None,
+        };
+        let has_editor = editor_task.is_some();
+        let mut app_class = String::from("app");
+        if has_editor {
+            app_class.push_str(" editor-open");
+        }
+        if data.view == View::Search {
+            app_class.push_str(" search-view");
+        }
+        let body = html! {
+            div class="scrim" data-action="close-drawer" {}
+            (render_sidebar(data))
+            main class="main" {
+                (render_list_pane(data))
+                (render_editor_pane(data, editor_task))
+            }
+        };
+        (app_class, body)
+    };
 
     html! {
         (DOCTYPE)
@@ -243,12 +297,7 @@ fn render_app(data: &PageData) -> Markup {
             }
             body {
                 div id="app" class=(app_class) data-view=(data.view.raw()) data-sort=(data.sort) {
-                    div class="scrim" data-action="close-drawer" {}
-                    (render_sidebar(data))
-                    main class="main" {
-                        (render_list_pane(data))
-                        (render_editor_pane(data, editor_task))
-                    }
+                    (app_body)
                     div id="snackbar" class="snackbar" hidden {
                         span id="snackbar-text" {}
                         button type="button" class="snackbar-action" id="snackbar-action" data-action="snackbar-action" { "Undo" }
@@ -267,7 +316,7 @@ const THEME_BOOT_SCRIPT: &str = r#"
   try {
     var settings = JSON.parse(localStorage.getItem('tasks-rs-settings') || '{}');
     var theme = settings.theme || 'system';
-    if (theme === 'light' || theme === 'dark') {
+    if (theme === 'light' || theme === 'dark' || theme === 'black') {
       document.documentElement.dataset.theme = theme;
     }
   } catch (error) {}
@@ -711,6 +760,12 @@ fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &
     }
     let style = format!("--indent: {indent};");
     let due_label = row_due_label(task, data.today, data.sort == "due");
+    let due_time_raw = task.due_time.as_deref().filter(|time| {
+        due_label
+            .as_ref()
+            .map(|(label, _)| label == &format_time_12(time))
+            .unwrap_or(false)
+    });
 
     let mut chips: Vec<Markup> = Vec::new();
     if total_descendants > 0 {
@@ -735,7 +790,7 @@ fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &
                     content_color(&place.color)
                 );
                 chips.push(html! {
-                    a class="chip chip-colored" href=(view_url(&View::Place(place_id), &data.sort)) style=(chip_style) title=(place.name) {
+                    a class="chip chip-colored chip-place" href=(view_url(&View::Place(place_id), &data.sort)) style=(chip_style) title=(place.name) {
                         (sym(&place.icon, false))
                         span { (place.name) }
                     }
@@ -757,7 +812,7 @@ fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &
             content_color(&tag.color)
         );
         chips.push(html! {
-            a class="chip chip-colored" href=(view_url(&View::Tag(tag.id), &data.sort)) style=(chip_style) title=(tag.name) {
+            a class="chip chip-colored chip-tag" href=(view_url(&View::Tag(tag.id), &data.sort)) style=(chip_style) title=(tag.name) {
                 (sym(&tag.icon, false))
                 span { (tag.name) }
             }
@@ -788,7 +843,11 @@ fn render_task_row(task: &Task, indent: usize, total_descendants: usize, data: &
                 div class="task-title-line" {
                     span class="task-title" { (task.title) }
                     @if let Some((label, overdue)) = due_label {
-                        span class=(if overdue { "task-due overdue" } else { "task-due" }) { (label) }
+                        @if let Some(time) = due_time_raw {
+                            span class=(if overdue { "task-due overdue" } else { "task-due" }) data-format-time=(time) { (label) }
+                        } @else {
+                            span class=(if overdue { "task-due overdue" } else { "task-due" }) { (label) }
+                        }
                     }
                 }
                 @if !notes.is_empty() {
@@ -985,7 +1044,7 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
                         }
                     }
 
-                    div class="edit-card edit-card-padded" id="reminders-card" {
+                    div class="edit-card edit-card-padded editor-section-reminders" id="reminders-card" {
                         div class="edit-label" { "Reminders" }
                         div id="reminders-list" class="reminders-list" {
                             @for row in reminder_rows { (row) }
@@ -998,7 +1057,7 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
                         }
                     }
 
-                    button type="button" class="edit-card edit-row" data-action="open-recurrence" {
+                    button type="button" class="edit-card edit-row editor-section-repeat" data-action="open-recurrence" {
                         span class="icon-chip" {
                             (sym("repeat", false))
                         }
@@ -1008,7 +1067,7 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
                         }
                     }
 
-                    div class="edit-card edit-card-padded" {
+                    div class="edit-card edit-card-padded editor-section-tags" {
                         div class="edit-label" { "Tags" }
                         div class="chips edit-tags-chips" id="editor-tags-chips" {
                             @for chip in tag_chips { (chip) }
@@ -1019,7 +1078,7 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
                         }
                     }
 
-                    div class="edit-card edit-card-padded" {
+                    div class="edit-card edit-card-padded editor-section-priority" {
                         div class="edit-label" { "Priority" }
                         div class="priority-grid" {
                             @for (value, label) in [(0, "None"), (1, "Low"), (2, "Medium"), (3, "High")] {
@@ -1028,12 +1087,12 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
                         }
                     }
 
-                    div class="edit-card edit-card-padded" {
+                    div class="edit-card edit-card-padded editor-section-description" {
                         label class="edit-label" for="editor-notes" { "Description" }
                         textarea id="editor-notes" name="notes" class="notes-input" placeholder="Add description" rows="3" { (notes) }
                     }
 
-                    button type="button" class="edit-card edit-row" data-action="add-subtask" id="add-subtask-btn" {
+                    button type="button" class="edit-card edit-row editor-section-subtasks" data-action="add-subtask" id="add-subtask-btn" {
                         span class="icon-chip" {
                             (sym("subdirectory_arrow_right", false))
                         }
@@ -1043,7 +1102,7 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
                         }
                     }
 
-                    div class="edit-card subtask-card" id="subtasks-card" hidden[subtasks.is_empty()] {
+                    div class="edit-card subtask-card editor-section-subtasks" id="subtasks-card" hidden[subtasks.is_empty()] {
                         div id="subtasks-list" {
                             @for sub in &subtasks { (render_subtask_row(sub)) }
                         }
@@ -1072,8 +1131,6 @@ fn render_editor(data: &PageData, task: Option<&Task>) -> Markup {
 }
 
 fn render_modals(data: &PageData) -> Markup {
-    let selected_color_default = "#2196F3";
-
     html! {
         div class="modal-backdrop" id="modal-backdrop" hidden {
             div class="modal-card" id="modal-date" hidden {
@@ -1182,76 +1239,6 @@ fn render_modals(data: &PageData) -> Markup {
                             (render_sort_option(data, value, label, icon))
                         }
                     }
-                }
-            }
-
-            div class="modal-card modal-card-wide" id="modal-settings" hidden {
-                div class="modal-header" {
-                    h2 { "Look and feel" }
-                    button type="button" class="icon-btn" data-close-modal aria-label="Close" { (sym("close", false)) }
-                }
-                div class="modal-body" {
-                    div class="settings-section-title" { "Theme" }
-                    div class="option-list" id="theme-options" {
-                        @for (value, label, icon) in [
-                            ("system", "System default", "brightness_auto"),
-                            ("light", "Light", "light_mode"),
-                            ("dark", "Dark", "dark_mode"),
-                        ] {
-                            (render_theme_option(value, label, icon))
-                        }
-                    }
-                    div class="settings-section-title" { "Theme color" }
-                    div class="color-grid" id="settings-colors" {
-                        @for (name, color) in PRESET_COLORS {
-                            (render_settings_swatch(name, color, *color == selected_color_default))
-                        }
-                    }
-                    div class="settings-section-title" { "Synchronization" }
-                    div class="account-list" id="caldav-accounts" {
-                        @if data.accounts.is_empty() {
-                            div class="settings-hint" { "No CalDAV accounts connected." }
-                        }
-                        @for account in &data.accounts {
-                            div class="account-row" {
-                                span class="material-symbols-outlined account-icon" aria-hidden="true" { "cloud" }
-                                div class="account-info" {
-                                    div class="account-name" { (account.name) }
-                                    div class="account-url" { (account.server_url) }
-                                    label class="account-interval" {
-                                        span { "Pull" }
-                                        select class="interval-select" data-account-interval data-id=(account.id) aria-label="Pull refresh interval" {
-                                            @for (value, label) in INTERVAL_OPTIONS {
-                                                option value=(value) selected[account.sync_interval_secs == *value] { (label) }
-                                            }
-                                            @if !INTERVAL_OPTIONS.iter().any(|(value, _)| *value == account.sync_interval_secs) {
-                                                option value=(account.sync_interval_secs) selected { (format!("{} seconds", account.sync_interval_secs)) }
-                                            }
-                                        }
-                                    }
-                                }
-                                button type="button" class="icon-btn icon-btn-sm" data-action="sync-all" title="Sync now" aria-label="Sync now" {
-                                    (sym("sync", false))
-                                }
-                                button type="button" class="icon-btn icon-btn-sm" data-action="remove-account" data-id=(account.id) data-name=(account.name) title="Remove account" aria-label="Remove account" {
-                                    (sym("delete", false))
-                                }
-                            }
-                        }
-                        div class="account-actions" {
-                            button type="button" class="btn-tonal" data-action="open-caldav-account" {
-                                (sym("add", false))
-                                span { "Add CalDAV account" }
-                            }
-                        }
-                    }
-                    div class="settings-about" {
-                        span class="settings-about-title" { "Tasks" }
-                        span class="settings-about-subtitle" { "Web UI in Rust, modeled on tasks.org" }
-                    }
-                }
-                div class="modal-footer" {
-                    button type="button" class="btn-filled" data-close-modal { "Close" }
                 }
             }
 
@@ -1412,6 +1399,398 @@ fn render_settings_swatch(name: &str, color: &str, selected: bool) -> Markup {
     html! {
         button type="button" class=(class) data-action="set-color" data-color=(color) title=(name) aria-label=(name) style=(format!("--swatch: {color};")) {
             (sym("check", false))
+        }
+    }
+}
+
+/* ---------- Settings screen ---------- */
+
+fn settings_section_title(section: &str) -> &'static str {
+    match section {
+        "look" => "Look and feel",
+        "defaults" => "Task defaults",
+        "task-list" => "Task list options",
+        "task-edit" => "Task edit screen",
+        "date-time" => "Date and time",
+        "navigation" => "Navigation drawer",
+        "sync" => "Synchronization",
+        "backups" => "Backups",
+        "advanced" => "Advanced",
+        "about" => "About",
+        _ => "Settings",
+    }
+}
+
+fn render_settings_nav_item(
+    data: &PageData,
+    current: &str,
+    section: &str,
+    icon: &str,
+    title: &str,
+    summary: &str,
+) -> Markup {
+    let class = if current == section {
+        "settings-row selected"
+    } else {
+        "settings-row"
+    };
+    html! {
+        a class=(class) href=(settings_url(data, section)) {
+            span class="settings-row-icon" { (sym(icon, false)) }
+            span class="settings-row-text" {
+                span class="settings-row-title" { (title) }
+                span class="settings-row-summary" { (summary) }
+            }
+            span class="material-symbols-outlined settings-row-chevron" aria-hidden="true" { "chevron_right" }
+        }
+    }
+}
+
+fn render_settings_nav(data: &PageData, section: &str) -> Markup {
+    let back = back_from_settings_url(data);
+    html! {
+        aside class="settings-nav" {
+            header class="settings-topbar" {
+                a class="icon-btn" href=(back) title="Back" aria-label="Back to tasks" {
+                    (sym("arrow_back", false))
+                }
+                h1 class="settings-title" { "Settings" }
+            }
+            div class="settings-nav-scroll" {
+                div class="settings-group" {
+                    @for account in &data.accounts {
+                        a class="settings-row" href=(settings_url(data, "sync")) {
+                            span class="settings-row-icon" { (sym("cloud", false)) }
+                            span class="settings-row-text" {
+                                span class="settings-row-title" { (account.name) }
+                                span class="settings-row-summary" { (account.server_url) }
+                            }
+                            span class="material-symbols-outlined settings-row-chevron" aria-hidden="true" { "chevron_right" }
+                        }
+                    }
+                    button type="button" class="settings-row settings-row-button" data-action="open-caldav-account" {
+                        span class="settings-row-icon" { (sym("add", false)) }
+                        span class="settings-row-text" {
+                            span class="settings-row-title" { "Add account" }
+                            span class="settings-row-summary" { "Connect a CalDAV server" }
+                        }
+                    }
+                }
+                div class="settings-group" {
+                    (render_settings_nav_item(data, section, "look", "palette", "Look and feel", "Theme, colors and startup"))
+                    (render_settings_nav_item(data, section, "task-list", "list", "Task list options", "Notes and chips"))
+                    (render_settings_nav_item(data, section, "task-edit", "edit", "Task edit screen", "Fields shown when editing"))
+                }
+                div class="settings-group" {
+                    (render_settings_nav_item(data, section, "defaults", "add_task", "Task defaults", "Values for new tasks"))
+                    (render_settings_nav_item(data, section, "date-time", "schedule", "Date and time", "Clock format"))
+                    (render_settings_nav_item(data, section, "navigation", "menu", "Navigation drawer", "Sidebar sections"))
+                }
+                div class="settings-group" {
+                    (render_settings_nav_item(data, section, "sync", "sync", "Synchronization", "CalDAV accounts and pull intervals"))
+                    (render_settings_nav_item(data, section, "backups", "cloud_download", "Backups", "Export tasks, lists and tags"))
+                    (render_settings_nav_item(data, section, "advanced", "build", "Advanced", "Maintenance"))
+                }
+                div class="settings-group" {
+                    (render_settings_nav_item(data, section, "about", "info", "About", "Version and links"))
+                }
+            }
+        }
+    }
+}
+
+fn setting_switch(
+    icon: &str,
+    title: &str,
+    summary: &str,
+    key: &str,
+    default_on: bool,
+) -> Markup {
+    html! {
+        label class="settings-row settings-switch" {
+            span class="settings-row-icon" { (sym(icon, false)) }
+            span class="settings-row-text" {
+                span class="settings-row-title" { (title) }
+                span class="settings-row-summary" { (summary) }
+            }
+            input type="checkbox" class="switch" data-setting=(key) checked[default_on];
+        }
+    }
+}
+
+fn setting_select(
+    icon: &str,
+    title: &str,
+    summary: &str,
+    key: &str,
+    options: &[(&str, &str)],
+) -> Markup {
+    html! {
+        label class="settings-row settings-select-row" {
+            span class="settings-row-icon" { (sym(icon, false)) }
+            span class="settings-row-text" {
+                span class="settings-row-title" { (title) }
+                span class="settings-row-summary" { (summary) }
+            }
+            select class="settings-select" data-setting=(key) {
+                @for (value, label) in options {
+                    option value=(value) { (label) }
+                }
+            }
+        }
+    }
+}
+
+fn render_settings_detail(data: &PageData, section: &str) -> Markup {
+    let back = if section == "home" {
+        back_from_settings_url(data)
+    } else {
+        settings_url(data, "home")
+    };
+    let content = match section {
+        "look" => html! {
+            div class="settings-detail-group" {
+                div class="settings-detail-label" { "Theme" }
+                div class="settings-card" {
+                    div class="option-list" id="theme-options" {
+                        (render_theme_option("system", "System default", "brightness_auto"))
+                        (render_theme_option("light", "Light", "light_mode"))
+                        (render_theme_option("dark", "Dark", "dark_mode"))
+                        (render_theme_option("black", "Black", "contrast"))
+                    }
+                }
+            }
+            div class="settings-detail-group" {
+                div class="settings-detail-label" { "Theme color" }
+                div class="settings-card settings-card-padded" {
+                    div class="color-grid" id="settings-colors" {
+                        @for (name, color) in PRESET_COLORS {
+                            (render_settings_swatch(name, color, *color == "#2196F3"))
+                        }
+                    }
+                }
+            }
+            div class="settings-detail-group" {
+                div class="settings-detail-label" { "On launch" }
+                div class="settings-group" {
+                    (setting_switch("history", "Open last viewed list", "Return to the last list or filter when the app starts.", "openLastViewedList", false))
+                }
+            }
+        },
+        "defaults" => html! {
+            div class="settings-detail-group" {
+                div class="settings-detail-label" { "New task defaults" }
+                div class="settings-group" {
+                    label class="settings-row settings-select-row" {
+                        span class="settings-row-icon" { (sym("list", false)) }
+                        span class="settings-row-text" {
+                            span class="settings-row-title" { "Default list" }
+                            span class="settings-row-summary" { "Used for new tasks outside a list view." }
+                        }
+                        select class="settings-select" data-setting="defaultListId" {
+                            option value="" { "No default" }
+                            @for list in &data.lists {
+                                option value=(list.id) { (list.name) }
+                            }
+                        }
+                    }
+                    (setting_select("flag", "Default priority", "Priority applied to new tasks.", "defaultPriority", &[("0", "None"), ("1", "Low"), ("2", "Medium"), ("3", "High")]))
+                    (setting_select("schedule", "Default due date", "Due date applied to new tasks.", "defaultDue", &[("none", "No due date"), ("today", "Today"), ("tomorrow", "Tomorrow"), ("week", "Next week")]))
+                    (setting_select("repeat", "Default repeat", "Repeat rule applied to new tasks.", "defaultRecurrence", &[("", "Does not repeat"), ("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly"), ("yearly", "Yearly")]))
+                }
+            }
+        },
+        "task-list" => html! {
+            div class="settings-detail-group" {
+                div class="settings-detail-label" { "Task list" }
+                div class="settings-group" {
+                    (setting_switch("description", "Show notes", "Show task notes under the title in the list.", "showNotes", true))
+                    (setting_switch("label", "Show tag chips", "Show tags as chips on task rows.", "showTagChips", true))
+                    (setting_switch("location_on", "Show place chips", "Show places as chips on task rows.", "showPlaceChips", true))
+                }
+            }
+        },
+        "task-edit" => html! {
+            div class="settings-detail-group" {
+                div class="settings-detail-label" { "Visible fields" }
+                div class="settings-group" {
+                    (setting_switch("notifications", "Show reminders", "Show the reminders card in the editor.", "showReminders", true))
+                    (setting_switch("repeat", "Show repeat", "Show the repeat rule row in the editor.", "showRepeat", true))
+                    (setting_switch("label", "Show tags", "Show the tags card in the editor.", "showTags", true))
+                    (setting_switch("flag", "Show priority", "Show the priority selector in the editor.", "showPriority", true))
+                    (setting_switch("description", "Show description", "Show the description card in the editor.", "showDescription", true))
+                    (setting_switch("subdirectory_arrow_right", "Show subtasks", "Show subtasks in the editor.", "showSubtasks", true))
+                }
+            }
+        },
+        "date-time" => html! {
+            div class="settings-detail-group" {
+                div class="settings-detail-label" { "Clock" }
+                div class="settings-group" {
+                    (setting_switch("schedule", "Use 24-hour time", "Show times as 14:30 instead of 2:30 PM.", "use24Hour", false))
+                }
+            }
+        },
+        "navigation" => html! {
+            div class="settings-detail-group" {
+                div class="settings-detail-label" { "Sidebar sections" }
+                div class="settings-group" {
+                    (setting_switch("today", "Show Today", "Show the Today filter in the sidebar.", "navToday", true))
+                    (setting_switch("schedule", "Show Upcoming", "Show the Upcoming filter in the sidebar.", "navUpcoming", true))
+                    (setting_switch("all_inbox", "Show All Tasks", "Show the All Tasks filter in the sidebar.", "navAll", true))
+                    (setting_switch("history", "Show Completed", "Show the Completed filter in the sidebar.", "navCompleted", true))
+                    (setting_switch("label", "Show Tags", "Show the Tags section in the sidebar.", "navTags", true))
+                    (setting_switch("location_on", "Show Places", "Show the Places section in the sidebar.", "navPlaces", true))
+                    (setting_switch("list", "Show Lists", "Show the Lists section in the sidebar.", "navLists", true))
+                }
+            }
+        },
+        "sync" => html! {
+            div class="settings-detail-group" {
+                div class="settings-card settings-card-padded settings-sync-header" {
+                    div class="settings-sync-text" {
+                        div class="settings-action-title" { "Sync now" }
+                        div class="settings-action-summary" { "Local changes push automatically. Each account pulls on its own interval." }
+                    }
+                    button type="button" class="btn-tonal" data-action="sync-all" {
+                        (sym("sync", false))
+                        span { "Sync all" }
+                    }
+                }
+            }
+            div class="settings-detail-group" {
+                div class="settings-detail-label" { "CalDAV accounts" }
+                div class="account-list" id="caldav-accounts" {
+                    @if data.accounts.is_empty() {
+                        div class="settings-hint" { "No CalDAV accounts connected." }
+                    }
+                    @for account in &data.accounts {
+                        div class="account-row" {
+                            span class="material-symbols-outlined account-icon" aria-hidden="true" { "cloud" }
+                            div class="account-info" {
+                                div class="account-name" { (account.name) }
+                                div class="account-url" { (account.server_url) }
+                                label class="account-interval" {
+                                    span { "Pull" }
+                                    select class="interval-select" data-account-interval data-id=(account.id) aria-label="Pull refresh interval" {
+                                        @for (value, label) in INTERVAL_OPTIONS {
+                                            option value=(value) selected[account.sync_interval_secs == *value] { (label) }
+                                        }
+                                        @if !INTERVAL_OPTIONS.iter().any(|(value, _)| *value == account.sync_interval_secs) {
+                                            option value=(account.sync_interval_secs) selected { (format!("{} seconds", account.sync_interval_secs)) }
+                                        }
+                                    }
+                                }
+                            }
+                            button type="button" class="icon-btn icon-btn-sm" data-action="sync-all" title="Sync now" aria-label="Sync now" {
+                                (sym("sync", false))
+                            }
+                            button type="button" class="icon-btn icon-btn-sm" data-action="remove-account" data-id=(account.id) data-name=(account.name) title="Remove account" aria-label="Remove account" {
+                                (sym("delete", false))
+                            }
+                        }
+                    }
+                    div class="account-actions" {
+                        button type="button" class="btn-tonal" data-action="open-caldav-account" {
+                            (sym("add", false))
+                            span { "Add CalDAV account" }
+                        }
+                    }
+                }
+            }
+        },
+        "backups" => html! {
+            div class="settings-detail-group" {
+                div class="settings-detail-label" { "Backups" }
+                div class="settings-card settings-card-padded" {
+                    div class="settings-action-row" {
+                        span class="settings-row-icon" { (sym("cloud_download", false)) }
+                        span class="settings-action-text" {
+                            span class="settings-action-title" { "Export backup" }
+                            span class="settings-action-summary" { "Download lists, tags, places and tasks as a JSON file. Account passwords are not included." }
+                        }
+                        button type="button" class="btn-tonal" data-action="export-backup" { "Export" }
+                    }
+                }
+            }
+        },
+        "advanced" => html! {
+            div class="settings-detail-group" {
+                div class="settings-detail-label" { "Maintenance" }
+                div class="settings-group" {
+                    div class="settings-row settings-action-row" {
+                        span class="settings-row-icon" { (sym("delete_sweep", false)) }
+                        span class="settings-row-text" {
+                            span class="settings-row-title" { "Clear completed tasks" }
+                            span class="settings-row-summary" { "Delete tasks marked completed. CalDAV deletions sync automatically." }
+                        }
+                        button type="button" class="btn-text" data-action="clear-completed" { "Clear" }
+                    }
+                    div class="settings-row settings-action-row" {
+                        span class="settings-row-icon" { (sym("restart_alt", false)) }
+                        span class="settings-row-text" {
+                            span class="settings-row-title" { "Reset local preferences" }
+                            span class="settings-row-summary" { "Reset theme, defaults and display options in this browser." }
+                        }
+                        button type="button" class="btn-text" data-action="reset-settings" { "Reset" }
+                    }
+                }
+            }
+        },
+        "about" => html! {
+            div class="settings-detail-group" {
+                div class="settings-card settings-card-padded about-card" {
+                    div class="about-logo" { (sym("checklist", false)) }
+                    div class="about-name" { "Tasks" }
+                    div class="about-version" { (format!("Version {}", env!("CARGO_PKG_VERSION"))) }
+                    div class="about-description" { "A local web UI in Rust modeled on the Tasks.org frontend." }
+                }
+            }
+            div class="settings-detail-group" {
+                div class="settings-group" {
+                    a class="settings-row" href="https://tasks.org" target="_blank" rel="noopener" {
+                        span class="settings-row-icon" { (sym("public", false)) }
+                        span class="settings-row-text" {
+                            span class="settings-row-title" { "Tasks.org" }
+                            span class="settings-row-summary" { "Documentation and support" }
+                        }
+                        span class="material-symbols-outlined settings-row-chevron" aria-hidden="true" { "open_in_new" }
+                    }
+                    a class="settings-row" href="https://github.com/tasks/tasks" target="_blank" rel="noopener" {
+                        span class="settings-row-icon" { (sym("code", false)) }
+                        span class="settings-row-text" {
+                            span class="settings-row-title" { "tasks/tasks on GitHub" }
+                            span class="settings-row-summary" { "Original Android, iOS and desktop app" }
+                        }
+                        span class="material-symbols-outlined settings-row-chevron" aria-hidden="true" { "open_in_new" }
+                    }
+                }
+            }
+        },
+        _ => html! {},
+    };
+
+    html! {
+        section class="settings-detail" {
+            header class="settings-topbar" {
+                a class="icon-btn" href=(back) title="Back" aria-label="Back" {
+                    (sym("arrow_back", false))
+                }
+                h1 class="settings-title" { (if section == "home" { "Settings" } else { settings_section_title(section) }) }
+            }
+            div class="settings-detail-scroll" {
+                @if section == "home" {
+                    div class="settings-placeholder" {
+                        span class="material-symbols-outlined placeholder-icon" aria-hidden="true" { "settings" }
+                        div class="settings-placeholder-title" { "Settings" }
+                        div class="settings-placeholder-text" { "Select a setting to configure." }
+                    }
+                } @else {
+                    div class="settings-detail-content" {
+                        (content)
+                    }
+                }
+            }
         }
     }
 }
