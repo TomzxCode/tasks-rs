@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{Datelike, Duration, Local, NaiveDate};
+use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
 use serde::Serialize;
 
 use crate::models::{Place, Tag, Task, TaskList};
@@ -653,6 +653,49 @@ pub fn sort_tasks_by(
     });
 }
 
+fn weekday_full_name(date: NaiveDate) -> &'static str {
+    match date.weekday() {
+        Weekday::Mon => "Monday",
+        Weekday::Tue => "Tuesday",
+        Weekday::Wed => "Wednesday",
+        Weekday::Thu => "Thursday",
+        Weekday::Fri => "Friday",
+        Weekday::Sat => "Saturday",
+        Weekday::Sun => "Sunday",
+    }
+}
+
+/// Matches the Tasks mobile app HeaderFormatter relative day text:
+/// today, tomorrow, yesterday, the weekday name within six days, then a full
+/// date with weekday and the current year omitted.
+pub fn relative_day_label(date: NaiveDate, today: NaiveDate) -> String {
+    let diff = (date - today).num_days();
+    if diff == 0 {
+        return "today".into();
+    }
+    if diff == 1 {
+        return "tomorrow".into();
+    }
+    if diff == -1 {
+        return "yesterday".into();
+    }
+    if diff.abs() <= 6 {
+        return weekday_full_name(date).into();
+    }
+    let year = if date.year() == today.year() {
+        String::new()
+    } else {
+        format!(", {}", date.year())
+    };
+    format!(
+        "{}, {} {}{}",
+        weekday_full_name(date),
+        date.format("%B"),
+        date.day(),
+        year
+    )
+}
+
 pub fn group_bucket(
     task: &Task,
     group_mode: &str,
@@ -661,27 +704,26 @@ pub fn group_bucket(
 ) -> (String, String) {
     match group_mode {
         "due" => match task.due_date.as_deref().and_then(parse_date) {
-            Some(due) if due < today => ("0".into(), "Overdue".into()),
-            Some(due) if due == today => ("1".into(), "Today".into()),
-            Some(due) if due == today + Duration::days(1) => ("2".into(), "Tomorrow".into()),
-            Some(due) if due <= today + Duration::days(7) => ("3".into(), "Upcoming".into()),
-            Some(_) => ("4".into(), "Later".into()),
-            None => ("5".into(), "No date".into()),
+            None => ("9999-12-31".into(), "No due date".into()),
+            Some(due) if due < today => ("0000-00-00".into(), "Overdue".into()),
+            Some(due) => (
+                due.format("%Y-%m-%d").to_string(),
+                format!("Due {}", relative_day_label(due, today)),
+            ),
         },
         "start" => match task.start_date.as_deref().and_then(parse_date) {
-            Some(start) if start < today => ("0".into(), "Started".into()),
-            Some(start) if start == today => ("1".into(), "Today".into()),
-            Some(start) if start == today + Duration::days(1) => ("2".into(), "Tomorrow".into()),
-            Some(start) if start <= today + Duration::days(7) => ("3".into(), "Upcoming".into()),
-            Some(_) => ("4".into(), "Later".into()),
-            None => ("5".into(), "No start date".into()),
+            None => ("9999-12-31".into(), "No start date".into()),
+            Some(start) => (
+                start.format("%Y-%m-%d").to_string(),
+                format!("Start {}", relative_day_label(start, today)),
+            ),
         },
         "priority" => {
             let label = match task.priority.clamp(0, 3) {
-                3 => "High",
-                2 => "Medium",
-                1 => "Low",
-                _ => "None",
+                3 => "High priority",
+                2 => "Medium priority",
+                1 => "Low priority",
+                _ => "No priority",
             };
             (format!("{:02}", task.priority.clamp(0, 3)), label.into())
         }
@@ -692,10 +734,19 @@ pub fn group_bucket(
                 &task.created_at
             };
             let date_part: String = raw.chars().take(10).collect();
-            if let Some(date) = parse_date(&date_part) {
-                (date_part, human_date(date, today))
-            } else {
-                ("0000-00-00".into(), "Unknown".into())
+            match parse_date(&date_part) {
+                Some(date) => {
+                    let prefix = if group_mode == "updated" {
+                        "Modified"
+                    } else {
+                        "Created"
+                    };
+                    (
+                        date_part,
+                        format!("{prefix} {}", relative_day_label(date, today)),
+                    )
+                }
+                None => ("9999-12-31".into(), "No date".into()),
             }
         }
         "list" => {

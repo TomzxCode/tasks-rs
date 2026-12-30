@@ -47,7 +47,9 @@ with the sample data.
 - Filters for Today, Upcoming, All Tasks and Completed.
 - Lists, tags and places in the drawer, with creation, rename, color and icon
   editing, and deletion. Deleting a local list moves its tasks to another list.
-- Task list with collapsible groups and nested subtasks, plus a sort drawer
+- Task list with collapsible groups matching the mobile app headers
+  (Overdue, Due today, Due tomorrow, weekday names, full dates, No due date,
+  Start ... and priority labels) and nested subtasks, plus a sort drawer
   with grouping (due date, start date, importance, modified, created, list),
   sorting (due date, start date, importance, alphabetical, modified, auto,
   created, my order), subtask and completed sorting, ordering toggles, and

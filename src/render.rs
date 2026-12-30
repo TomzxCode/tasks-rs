@@ -757,10 +757,15 @@ fn top_level_matches(data: &PageData, children: &HashMap<i64, Vec<Task>>, q: &st
     result
 }
 
-fn render_section(label: &str, key: &str, rows: &[Markup]) -> Markup {
+fn render_section(label: &str, key: &str, rows: &[Markup], overdue_style: bool) -> Markup {
+    let header_class = if overdue_style {
+        "section-header overdue"
+    } else {
+        "section-header"
+    };
     html! {
         section class="task-section" data-section=(label) {
-            button type="button" class="section-header" data-action="toggle-section" data-section-key=(key) aria-expanded="true" {
+            button type="button" class=(header_class) data-action="toggle-section" data-section-key=(key) aria-expanded="true" {
                 span class="section-label" { (label) }
                 span class="material-symbols-outlined section-chevron" aria-hidden="true" { "keyboard_arrow_down" }
             }
@@ -812,14 +817,16 @@ fn render_grouped_tasks(
         }
     });
     let mut sections = Vec::new();
-    for (_, label, mut bucket_tasks) in buckets {
+    for (bucket_key, label, mut bucket_tasks) in buckets {
         sort_tasks_by(&mut bucket_tasks, sort_mode, sort_asc, &data.list_names);
         let rows: Vec<Markup> = bucket_tasks
             .iter()
             .map(|task| render_task_tree(task, 0, children, data))
             .collect();
         let key = format!("{}:{}:{}", data.view.raw(), group_mode, label);
-        sections.push(render_section(&label, &key, &rows));
+        let overdue_style = group_mode == "start"
+            && parse_date(&bucket_key).is_some_and(|start| start < data.today);
+        sections.push(render_section(&label, &key, &rows, overdue_style));
     }
     html! {
         @for section in sections { (section) }
@@ -864,7 +871,7 @@ fn render_task_content(data: &PageData, query: &str) -> Markup {
                 .map(|task| render_task_tree(task, 0, &children, data))
                 .collect();
             let key = format!("{}:completed-bottom", data.view.raw());
-            parts.push(render_section("Completed", &key, &rows));
+            parts.push(render_section("Completed", &key, &rows, false));
         }
         html! { @for part in parts { (part) } }
     } else {

@@ -604,6 +604,10 @@ a {
   background: color-mix(in srgb, var(--on-surface) 4%, transparent);
 }
 
+.section-header.overdue .section-label {
+  color: var(--error);
+}
+
 .section-chevron {
   font-size: 24px;
   color: var(--on-surface-variant);

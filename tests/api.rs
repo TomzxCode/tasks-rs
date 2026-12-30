@@ -585,10 +585,10 @@ async fn sort_drawer_settings_control_order_grouping_and_visibility() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (_, page) = request(&app, Method::GET, "/?view=list-1", None).await;
-    let high = position_of(&page, "section-label\">High");
-    let medium = position_of(&page, "section-label\">Medium");
-    let low = position_of(&page, "section-label\">Low");
-    let none = position_of(&page, "section-label\">None");
+    let high = position_of(&page, "section-label\">High priority");
+    let medium = position_of(&page, "section-label\">Medium priority");
+    let low = position_of(&page, "section-label\">Low priority");
+    let none = position_of(&page, "section-label\">No priority");
     assert!(high < medium && medium < low && low < none);
 
     // Subtasks follow their own sort setting.
@@ -747,4 +747,134 @@ async fn completed_tasks_still_show_due_date_without_overdue_style() {
         "completed overdue task should show its deadline without overdue styling"
     );
     assert!(!completed.contains("class=\"task-due overdue\">Yesterday<"));
+}
+
+#[tokio::test]
+async fn grouping_headers_match_mobile_app_formatting() {
+    use chrono::{Datelike, Duration, Local};
+    let app = test_app();
+    let today = Local::now().date_naive();
+    let date = |offset: i64| (today + Duration::days(offset)).format("%Y-%m-%d").to_string();
+
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        "/api/lists",
+        Some(json!({ "name": "Grouping Test", "color": "#4285F4", "icon": "list" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let list_id = parse(&body)["id"].as_i64().unwrap();
+
+    let make = |title: &str, due: Option<&str>, start: Option<&str>| {
+        json!({
+            "list_id": list_id,
+            "title": title,
+            "notes": "",
+            "due_date": due,
+            "due_time": null,
+            "start_date": start,
+            "priority": 0,
+            "completed": false,
+            "recurrence": null,
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })
+    };
+    let tasks = [
+        make("Past due", Some(&date(-1)), None),
+        make("Older overdue", Some(&date(-3)), None),
+        make("Due today task", Some(&date(0)), Some(&date(0))),
+        make("Due tomorrow task", Some(&date(1)), Some(&date(1))),
+        make("Due soon task", Some(&date(2)), None),
+        make("Due later task", Some(&date(8)), None),
+        make("No due task", None, None),
+    ];
+    for task in tasks {
+        let (status, body) = request(&app, Method::POST, "/api/tasks", Some(task)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        "/api/sort-settings",
+        Some(json!({
+            "group": "due",
+            "group_asc": true,
+            "sort": "title",
+            "sort_asc": true,
+            "show_completed": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, page) = request(&app, Method::GET, &format!("/?view=list-{list_id}"), None).await;
+    let soon = today + Duration::days(2);
+    let later = today + Duration::days(8);
+    let later_year = if later.year() == today.year() {
+        String::new()
+    } else {
+        format!(", {}", later.year())
+    };
+    let later_label = format!(
+        "Due {}, {} {}{}",
+        later.format("%A"),
+        later.format("%B"),
+        later.day(),
+        later_year
+    );
+    let overdue = position_of(&page, "section-label\">Overdue<");
+    let due_today = position_of(&page, "section-label\">Due today<");
+    let due_tomorrow = position_of(&page, "section-label\">Due tomorrow<");
+    let due_soon = position_of(&page, &format!("section-label\">Due {}<", soon.format("%A")));
+    let due_later = position_of(&page, &format!("section-label\">{later_label}<"));
+    let no_due = position_of(&page, "section-label\">No due date<");
+    assert!(overdue < due_today);
+    assert!(due_today < due_tomorrow);
+    assert!(due_tomorrow < due_soon);
+    assert!(due_soon < due_later);
+    assert!(due_later < no_due);
+    assert_eq!(
+        page.matches("section-label\">Overdue<").count(),
+        1,
+        "all overdue tasks share one Overdue group"
+    );
+    assert!(page.contains("Past due") && page.contains("Older overdue"));
+    assert!(!page.contains("section-label\">Upcoming<"));
+    assert!(!page.contains("section-label\">Later<"));
+
+    // Start date grouping uses exact dates and Start <relative day> labels.
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        "/api/sort-settings",
+        Some(json!({ "group": "start", "group_asc": true, "sort": "title" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, page) = request(&app, Method::GET, &format!("/?view=list-{list_id}"), None).await;
+    assert!(page.contains("section-label\">Start today<"));
+    assert!(page.contains("section-label\">Start tomorrow<"));
+    assert!(page.contains("section-label\">No start date<"));
+    assert!(!page.contains("section-label\">Started<"));
+
+    // Created and modified grouping use their prefixes.
+    for (group, expected) in [("created", "Created today"), ("modified", "Modified today")] {
+        let (status, body) = request(
+            &app,
+            Method::PUT,
+            "/api/sort-settings",
+            Some(json!({ "group": group })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, page) = request(&app, Method::GET, &format!("/?view=list-{list_id}"), None).await;
+        assert!(
+            page.contains(&format!("section-label\">{expected}<")),
+            "missing {expected}"
+        );
+    }
 }
