@@ -10,7 +10,9 @@ use axum::Router;
 use rusqlite::Connection;
 
 pub mod api;
+pub mod caldav;
 pub mod db;
+pub mod ical;
 pub mod models;
 pub mod render;
 pub mod view;

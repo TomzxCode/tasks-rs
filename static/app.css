@@ -1797,3 +1797,147 @@ a {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* ---------- CalDAV sync ---------- */
+
+.sidebar-header-actions {
+  display: flex;
+  align-items: center;
+}
+
+.drawer-sync-error {
+  font-size: 18px;
+  color: var(--error);
+  margin-left: auto;
+}
+
+.drawer-filter-item .drawer-sync-error + .drawer-count {
+  margin-left: 6px;
+}
+
+.settings-hint {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--on-surface-variant);
+  padding: 4px 0 10px;
+}
+
+.account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 8px 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-container-lowest);
+}
+
+.account-icon {
+  font-size: 24px;
+  color: var(--primary);
+}
+
+.account-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.account-name {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-url {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-actions {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: 2px;
+}
+
+.btn-tonal {
+  border: none;
+  border-radius: 20px;
+  min-height: 40px;
+  padding: 0 20px;
+  font-size: 14px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+  white-space: nowrap;
+}
+
+.btn-tonal:hover {
+  filter: brightness(0.98);
+}
+
+.btn-tonal .material-symbols-outlined {
+  font-size: 20px;
+}
+
+.field-hint {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--on-surface-variant);
+  margin-top: 4px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--on-surface);
+  cursor: pointer;
+}
+
+.checkbox-row input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--primary);
+}
+
+.form-error {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--error-container);
+  color: var(--on-error-container);
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spinning .material-symbols-outlined {
+  animation: spin 1s linear infinite;
+}

@@ -8,11 +8,25 @@ use crate::models::{
 };
 
 const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS caldav_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    server_url TEXT NOT NULL,
+    username TEXT NOT NULL,
+    password TEXT NOT NULL,
+    allow_insecure INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS lists (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     color TEXT NOT NULL DEFAULT '#2196F3',
-    icon TEXT NOT NULL DEFAULT 'list'
+    icon TEXT NOT NULL DEFAULT 'list',
+    caldav_account_id INTEGER REFERENCES caldav_accounts(id) ON DELETE CASCADE,
+    caldav_url TEXT,
+    caldav_last_error TEXT,
+    last_synced_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS tags (
@@ -46,7 +60,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     collapsed INTEGER NOT NULL DEFAULT 0,
     position INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL DEFAULT ''
+    updated_at TEXT NOT NULL DEFAULT '',
+    caldav_uid TEXT,
+    caldav_href TEXT,
+    caldav_etag TEXT,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    sync_dirty INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS task_tags (
@@ -68,11 +87,38 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     };
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(SCHEMA)?;
+    migrate(&conn)?;
     let empty: i64 = conn.query_row("SELECT COUNT(*) FROM lists", [], |row| row.get(0))?;
     if empty == 0 {
         seed(&conn)?;
     }
     Ok(conn)
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let exists = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .any(|name| name == column);
+    if !exists {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition};"))?;
+    }
+    Ok(())
+}
+
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    ensure_column(conn, "lists", "caldav_account_id", "INTEGER REFERENCES caldav_accounts(id) ON DELETE CASCADE")?;
+    ensure_column(conn, "lists", "caldav_url", "TEXT")?;
+    ensure_column(conn, "lists", "caldav_last_error", "TEXT")?;
+    ensure_column(conn, "lists", "last_synced_at", "TEXT")?;
+    ensure_column(conn, "tasks", "caldav_uid", "TEXT")?;
+    ensure_column(conn, "tasks", "caldav_href", "TEXT")?;
+    ensure_column(conn, "tasks", "caldav_etag", "TEXT")?;
+    ensure_column(conn, "tasks", "deleted", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "tasks", "sync_dirty", "INTEGER NOT NULL DEFAULT 0")?;
+    Ok(())
 }
 
 fn now_string() -> String {
@@ -441,17 +487,28 @@ struct SeedTask<'a> {
     position: i64,
 }
 
+fn row_to_list(row: &Row<'_>) -> rusqlite::Result<TaskList> {
+    Ok(TaskList {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        color: row.get("color")?,
+        icon: row.get("icon")?,
+        caldav_account_id: row.get("caldav_account_id")?,
+        caldav_url: row.get("caldav_url")?,
+        caldav_last_error: row.get("caldav_last_error")?,
+        last_synced_at: row.get("last_synced_at")?,
+    })
+}
+
 pub fn all_lists(conn: &Connection) -> rusqlite::Result<Vec<TaskList>> {
-    let mut stmt = conn.prepare("SELECT id, name, color, icon FROM lists ORDER BY id")?;
-    let rows = stmt.query_map([], |row| {
-        Ok(TaskList {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            color: row.get(2)?,
-            icon: row.get(3)?,
-        })
-    })?;
+    let mut stmt = conn.prepare("SELECT * FROM lists ORDER BY id")?;
+    let rows = stmt.query_map([], row_to_list)?;
     rows.collect()
+}
+
+pub fn get_list(conn: &Connection, id: i64) -> rusqlite::Result<Option<TaskList>> {
+    conn.query_row("SELECT * FROM lists WHERE id = ?1", [id], row_to_list)
+        .optional()
 }
 
 pub fn all_tags(conn: &Connection) -> rusqlite::Result<Vec<Tag>> {
@@ -502,11 +559,16 @@ fn row_to_task(row: &Row<'_>) -> rusqlite::Result<Task> {
         position: row.get("position")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
+        caldav_uid: row.get("caldav_uid")?,
+        caldav_href: row.get("caldav_href")?,
+        caldav_etag: row.get("caldav_etag")?,
+        deleted: row.get::<_, i64>("deleted")? != 0,
+        sync_dirty: row.get::<_, i64>("sync_dirty")? != 0,
     })
 }
 
 pub fn all_tasks(conn: &Connection) -> rusqlite::Result<Vec<Task>> {
-    let mut stmt = conn.prepare("SELECT * FROM tasks ORDER BY position, id")?;
+    let mut stmt = conn.prepare("SELECT * FROM tasks WHERE deleted = 0 ORDER BY position, id")?;
     let mut tasks: Vec<Task> = stmt.query_map([], row_to_task)?.collect::<Result<_, _>>()?;
     let mut tag_stmt = conn.prepare("SELECT task_id, tag_id FROM task_tags ORDER BY task_id, tag_id")?;
     let tag_rows = tag_stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
@@ -525,7 +587,7 @@ pub fn all_tasks(conn: &Connection) -> rusqlite::Result<Vec<Task>> {
 
 pub fn get_task(conn: &Connection, id: i64) -> rusqlite::Result<Option<Task>> {
     let task = conn
-        .query_row("SELECT * FROM tasks WHERE id = ?1", [id], row_to_task)
+        .query_row("SELECT * FROM tasks WHERE id = ?1 AND deleted = 0", [id], row_to_task)
         .optional()?;
     let Some(mut task) = task else {
         return Ok(None);
@@ -584,8 +646,8 @@ fn insert_child(
     let title = sub.title.clone().unwrap_or_default();
     let completed = if sub.completed.unwrap_or(false) { 1 } else { 0 };
     conn.execute(
-        "INSERT INTO tasks (list_id, parent_id, title, notes, priority, completed, reminders, position, created_at, updated_at)
-         VALUES (?1, ?2, ?3, '', 0, ?4, '[]', ?5, ?6, ?6)",
+        "INSERT INTO tasks (list_id, parent_id, title, notes, priority, completed, reminders, position, created_at, updated_at, sync_dirty)
+         VALUES (?1, ?2, ?3, '', 0, ?4, '[]', ?5, ?6, ?6, 1)",
         params![list_id, parent_id, title, completed, position, now],
     )?;
     Ok(conn.last_insert_rowid())
@@ -610,8 +672,8 @@ pub fn create_task(conn: &Connection, input: &TaskInput) -> rusqlite::Result<Tas
     let reminders_json = serde_json::to_string(&reminders).unwrap_or_else(|_| "[]".into());
 
     conn.execute(
-        "INSERT INTO tasks (list_id, parent_id, title, notes, due_date, due_time, start_date, priority, completed, recurrence, place_id, reminders, position, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+        "INSERT INTO tasks (list_id, parent_id, title, notes, due_date, due_time, start_date, priority, completed, recurrence, place_id, reminders, position, created_at, updated_at, sync_dirty)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, 1)",
         params![
             list_id,
             parent_id,
@@ -666,7 +728,7 @@ pub fn update_task(conn: &Connection, id: i64, input: &TaskInput) -> rusqlite::R
     conn.execute(
         "UPDATE tasks SET list_id = ?1, title = ?2, notes = ?3, due_date = ?4, due_time = ?5,
             start_date = ?6, priority = ?7, completed = ?8, recurrence = ?9, place_id = ?10,
-            reminders = ?11, updated_at = ?12
+            reminders = ?11, updated_at = ?12, sync_dirty = 1
          WHERE id = ?13",
         params![
             list_id,
@@ -699,7 +761,7 @@ pub fn update_task(conn: &Connection, id: i64, input: &TaskInput) -> rusqlite::R
     if let Some(subtasks) = &input.subtasks {
         let mut existing_children: HashSet<i64> = HashSet::new();
         {
-            let mut stmt = conn.prepare("SELECT id FROM tasks WHERE parent_id = ?1")?;
+            let mut stmt = conn.prepare("SELECT id FROM tasks WHERE parent_id = ?1 AND deleted = 0")?;
             let rows = stmt.query_map([id], |row| row.get::<_, i64>(0))?;
             for row in rows {
                 existing_children.insert(row?);
@@ -712,7 +774,7 @@ pub fn update_task(conn: &Connection, id: i64, input: &TaskInput) -> rusqlite::R
                     let sub_title = sub.title.clone().unwrap_or_default();
                     let sub_completed = if sub.completed.unwrap_or(false) { 1 } else { 0 };
                     conn.execute(
-                        "UPDATE tasks SET title = ?1, completed = ?2, list_id = ?3, position = ?4, updated_at = ?5, parent_id = ?6 WHERE id = ?7",
+                        "UPDATE tasks SET title = ?1, completed = ?2, list_id = ?3, position = ?4, updated_at = ?5, parent_id = ?6, sync_dirty = 1 WHERE id = ?7",
                         params![sub_title, sub_completed, list_id, index as i64, now, id, sub_id],
                     )?;
                     kept.insert(sub_id);
@@ -723,7 +785,7 @@ pub fn update_task(conn: &Connection, id: i64, input: &TaskInput) -> rusqlite::R
         }
         for child_id in existing_children {
             if !kept.contains(&child_id) {
-                conn.execute("DELETE FROM tasks WHERE id = ?1", [child_id])?;
+                delete_or_tombstone_task(conn, child_id, &now)?;
             }
         }
     }
@@ -734,7 +796,7 @@ pub fn update_task(conn: &Connection, id: i64, input: &TaskInput) -> rusqlite::R
 pub fn set_completed(conn: &Connection, id: i64, completed: bool) -> rusqlite::Result<Option<Task>> {
     let now = now_string();
     conn.execute(
-        "UPDATE tasks SET completed = ?1, updated_at = ?2 WHERE id = ?3",
+        "UPDATE tasks SET completed = ?1, updated_at = ?2, sync_dirty = 1 WHERE id = ?3",
         params![if completed { 1 } else { 0 }, now, id],
     )?;
     get_task(conn, id)
@@ -759,26 +821,85 @@ pub fn toggle_collapsed(conn: &Connection, id: i64) -> rusqlite::Result<Option<b
     Ok(Some(collapsed))
 }
 
+fn list_is_caldav(conn: &Connection, list_id: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM lists WHERE id = ?1 AND caldav_url IS NOT NULL)",
+        [list_id],
+        |row| row.get(0),
+    )
+}
+
+pub fn soft_delete_subtree(conn: &Connection, id: i64, now: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE tasks SET deleted = 1, updated_at = ?1, sync_dirty = 1 WHERE id = ?2",
+        params![now, id],
+    )?;
+    let child_ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM tasks WHERE parent_id = ?1 AND deleted = 0")?;
+        let rows = stmt
+            .query_map([id], |row| row.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        rows
+    };
+    for child_id in child_ids {
+        soft_delete_subtree(conn, child_id, now)?;
+    }
+    Ok(())
+}
+
+pub fn hard_delete_task_row(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE tasks SET parent_id = NULL WHERE parent_id = ?1",
+        [id],
+    )?;
+    conn.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+fn delete_or_tombstone_task(conn: &Connection, id: i64, now: &str) -> rusqlite::Result<()> {
+    let list_id: Option<i64> = conn
+        .query_row(
+            "SELECT list_id FROM tasks WHERE id = ?1 AND deleted = 0",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(list_id) = list_id else {
+        return Ok(());
+    };
+    if list_is_caldav(conn, list_id)? {
+        soft_delete_subtree(conn, id, now)
+    } else {
+        conn.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
+        Ok(())
+    }
+}
+
 pub fn delete_task(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
-    let changed = conn.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
-    Ok(changed > 0)
+    let Some(task) = get_task(conn, id)? else {
+        return Ok(false);
+    };
+    delete_or_tombstone_task(conn, task.id, &now_string())?;
+    Ok(true)
 }
 
 pub fn create_list(conn: &Connection, input: &EntityInput) -> rusqlite::Result<TaskList> {
+    let name = input.name.clone().unwrap_or_else(|| "New list".into());
+    let color = input.color.clone().unwrap_or_else(|| "#2196F3".into());
+    let icon = input.icon.clone().unwrap_or_else(|| "list".into());
     conn.execute(
         "INSERT INTO lists (name, color, icon) VALUES (?1, ?2, ?3)",
-        params![
-            input.name.clone().unwrap_or_else(|| "New list".into()),
-            input.color.clone().unwrap_or_else(|| "#2196F3".into()),
-            input.icon.clone().unwrap_or_else(|| "list".into()),
-        ],
+        params![name, color, icon],
     )?;
-    let id = conn.last_insert_rowid();
     Ok(TaskList {
-        id,
-        name: input.name.clone().unwrap_or_else(|| "New list".into()),
-        color: input.color.clone().unwrap_or_else(|| "#2196F3".into()),
-        icon: input.icon.clone().unwrap_or_else(|| "list".into()),
+        id: conn.last_insert_rowid(),
+        name,
+        color,
+        icon,
+        caldav_account_id: None,
+        caldav_url: None,
+        caldav_last_error: None,
+        last_synced_at: None,
     })
 }
 
@@ -787,21 +908,7 @@ pub fn update_list(
     id: i64,
     input: &EntityInput,
 ) -> rusqlite::Result<Option<TaskList>> {
-    let existing = conn
-        .query_row(
-            "SELECT id, name, color, icon FROM lists WHERE id = ?1",
-            [id],
-            |row| {
-                Ok(TaskList {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    color: row.get(2)?,
-                    icon: row.get(3)?,
-                })
-            },
-        )
-        .optional()?;
-    let Some(existing) = existing else {
+    let Some(existing) = get_list(conn, id)? else {
         return Ok(None);
     };
     let updated = TaskList {
@@ -828,10 +935,16 @@ pub fn delete_list(conn: &Connection, id: i64) -> rusqlite::Result<Option<i64>> 
     let Some(other) = other else {
         return Ok(None);
     };
-    conn.execute(
-        "UPDATE tasks SET list_id = ?1 WHERE list_id = ?2",
-        params![other, id],
-    )?;
+    let is_caldav = list_is_caldav(conn, id)?;
+    if is_caldav {
+        // A CalDAV list is a remote calendar. Deleting it removes the local copy only.
+        conn.execute("DELETE FROM tasks WHERE list_id = ?1", [id])?;
+    } else {
+        conn.execute(
+            "UPDATE tasks SET list_id = ?1 WHERE list_id = ?2",
+            params![other, id],
+        )?;
+    }
     conn.execute("DELETE FROM lists WHERE id = ?1", [id])?;
     Ok(Some(other))
 }
@@ -944,4 +1057,368 @@ pub fn update_place(
 pub fn delete_place(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     let changed = conn.execute("DELETE FROM places WHERE id = ?1", [id])?;
     Ok(changed > 0)
+}
+
+/* ---------- CalDAV accounts, lists and sync helpers ---------- */
+
+use crate::models::{CalDavAccount, CalDavAccountSecret, RemoteTodo};
+
+fn row_to_account(row: &Row<'_>) -> rusqlite::Result<CalDavAccount> {
+    Ok(CalDavAccount {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        server_url: row.get("server_url")?,
+        username: row.get("username")?,
+        allow_insecure: row.get::<_, i64>("allow_insecure")? != 0,
+    })
+}
+
+pub fn all_accounts(conn: &Connection) -> rusqlite::Result<Vec<CalDavAccount>> {
+    let mut stmt = conn.prepare("SELECT * FROM caldav_accounts ORDER BY id")?;
+    let rows = stmt.query_map([], row_to_account)?;
+    rows.collect()
+}
+
+pub fn get_account_secret(
+    conn: &Connection,
+    id: i64,
+) -> rusqlite::Result<Option<CalDavAccountSecret>> {
+    let row = conn
+        .query_row(
+            "SELECT id, name, server_url, username, allow_insecure, password FROM caldav_accounts WHERE id = ?1",
+            [id],
+            |row| {
+                Ok(CalDavAccountSecret {
+                    account: CalDavAccount {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        server_url: row.get(2)?,
+                        username: row.get(3)?,
+                        allow_insecure: row.get::<_, i64>(4)? != 0,
+                    },
+                    password: row.get(5)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
+pub fn create_account(
+    conn: &Connection,
+    name: &str,
+    server_url: &str,
+    username: &str,
+    password: &str,
+    allow_insecure: bool,
+) -> rusqlite::Result<CalDavAccount> {
+    let now = now_string();
+    conn.execute(
+        "INSERT INTO caldav_accounts (name, server_url, username, password, allow_insecure, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            name,
+            server_url,
+            username,
+            password,
+            if allow_insecure { 1 } else { 0 },
+            now
+        ],
+    )?;
+    Ok(CalDavAccount {
+        id: conn.last_insert_rowid(),
+        name: name.to_string(),
+        server_url: server_url.to_string(),
+        username: username.to_string(),
+        allow_insecure,
+    })
+}
+
+pub fn delete_account(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM caldav_accounts WHERE id = ?1)",
+        [id],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(false);
+    }
+    conn.execute(
+        "DELETE FROM tasks WHERE list_id IN (SELECT id FROM lists WHERE caldav_account_id = ?1)",
+        [id],
+    )?;
+    conn.execute("DELETE FROM lists WHERE caldav_account_id = ?1", [id])?;
+    conn.execute("DELETE FROM caldav_accounts WHERE id = ?1", [id])?;
+    Ok(true)
+}
+
+pub fn create_caldav_list(
+    conn: &Connection,
+    account_id: i64,
+    name: &str,
+    color: &str,
+    icon: &str,
+    url: &str,
+) -> rusqlite::Result<TaskList> {
+    conn.execute(
+        "INSERT INTO lists (name, color, icon, caldav_account_id, caldav_url)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![name, color, icon, account_id, url],
+    )?;
+    get_list(conn, conn.last_insert_rowid())?
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)
+}
+
+pub fn set_list_sync_error(
+    conn: &Connection,
+    list_id: i64,
+    error: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE lists SET caldav_last_error = ?1 WHERE id = ?2",
+        params![error, list_id],
+    )?;
+    Ok(())
+}
+
+pub fn set_list_synced(conn: &Connection, list_id: i64, now: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE lists SET last_synced_at = ?1, caldav_last_error = NULL WHERE id = ?2",
+        params![now, list_id],
+    )?;
+    Ok(())
+}
+
+pub fn tasks_for_list_including_deleted(
+    conn: &Connection,
+    list_id: i64,
+) -> rusqlite::Result<Vec<Task>> {
+    let mut stmt = conn.prepare("SELECT * FROM tasks WHERE list_id = ?1 ORDER BY position, id")?;
+    let mut tasks: Vec<Task> = stmt
+        .query_map([list_id], row_to_task)?
+        .collect::<Result<_, _>>()?;
+    let mut tag_stmt =
+        conn.prepare("SELECT task_id, tag_id FROM task_tags ORDER BY task_id, tag_id")?;
+    let mut tag_map: HashMap<i64, Vec<i64>> = HashMap::new();
+    let tag_rows = tag_stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    for pair in tag_rows {
+        let (task_id, tag_id) = pair?;
+        tag_map.entry(task_id).or_default().push(tag_id);
+    }
+    for task in &mut tasks {
+        if let Some(tags) = tag_map.remove(&task.id) {
+            task.tags = tags;
+        }
+    }
+    Ok(tasks)
+}
+
+pub fn update_task_caldav_meta(
+    conn: &Connection,
+    task_id: i64,
+    uid: Option<&str>,
+    href: Option<&str>,
+    etag: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE tasks SET caldav_uid = COALESCE(?1, caldav_uid),
+            caldav_href = COALESCE(?2, caldav_href),
+            caldav_etag = ?3, sync_dirty = 0
+         WHERE id = ?4",
+        params![uid, href, etag, task_id],
+    )?;
+    Ok(())
+}
+
+pub fn clear_task_remote_link(conn: &Connection, task_id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE tasks SET caldav_href = NULL, caldav_etag = NULL WHERE id = ?1",
+        [task_id],
+    )?;
+    Ok(())
+}
+
+pub fn purge_remote_deleted_tombstones(conn: &Connection, list_id: i64) -> rusqlite::Result<()> {
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM tasks WHERE list_id = ?1 AND deleted = 1 AND caldav_href IS NULL ORDER BY id DESC",
+        )?;
+        let rows = stmt
+            .query_map([list_id], |row| row.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        rows
+    };
+    for id in ids {
+        hard_delete_task_row(conn, id)?;
+    }
+    Ok(())
+}
+
+pub fn find_task_by_href(
+    conn: &Connection,
+    list_id: i64,
+    href: &str,
+) -> rusqlite::Result<Option<Task>> {
+    let id = conn
+        .query_row(
+            "SELECT id FROM tasks WHERE list_id = ?1 AND caldav_href = ?2 ORDER BY deleted, id LIMIT 1",
+            params![list_id, href],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    match id {
+        Some(id) => {
+            let task = conn
+                .query_row("SELECT * FROM tasks WHERE id = ?1", [id], row_to_task)
+                .optional()?;
+            Ok(task)
+        }
+        None => Ok(None),
+    }
+}
+
+pub fn find_task_id_by_uid(
+    conn: &Connection,
+    list_id: i64,
+    uid: &str,
+) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT id FROM tasks WHERE list_id = ?1 AND caldav_uid = ?2 AND deleted = 0 ORDER BY id LIMIT 1",
+        params![list_id, uid],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+pub fn resolve_tag_by_name(conn: &Connection, name: &str) -> rusqlite::Result<i64> {
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM tags WHERE lower(name) = lower(?1) ORDER BY id LIMIT 1",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    conn.execute(
+        "INSERT INTO tags (name, color, icon) VALUES (?1, '#2196F3', 'label')",
+        [name],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn resolve_place_by_name(conn: &Connection, name: &str) -> rusqlite::Result<i64> {
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM places WHERE lower(name) = lower(?1) ORDER BY id LIMIT 1",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    conn.execute(
+        "INSERT INTO places (name, color, icon) VALUES (?1, '#9E9E9E', 'location_on')",
+        [name],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn apply_remote_todo(
+    conn: &Connection,
+    list_id: i64,
+    remote: &RemoteTodo,
+) -> rusqlite::Result<i64> {
+    let now = now_string();
+    let place_id = match remote.place.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(name) => Some(resolve_place_by_name(conn, name)?),
+        None => None,
+    };
+    let mut tag_ids = Vec::new();
+    for name in &remote.tags {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            tag_ids.push(resolve_tag_by_name(conn, trimmed)?);
+        }
+    }
+    tag_ids.sort_unstable();
+    tag_ids.dedup();
+
+    let existing_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM tasks WHERE list_id = ?1 AND caldav_href = ?2 AND deleted = 0 ORDER BY id LIMIT 1",
+            params![list_id, remote.href],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    let id = if let Some(id) = existing_id {
+        conn.execute(
+            "UPDATE tasks SET title = ?1, notes = ?2, due_date = ?3, due_time = ?4,
+                start_date = ?5, priority = ?6, completed = ?7, recurrence = ?8,
+                place_id = ?9, caldav_uid = ?10, caldav_etag = ?11, caldav_href = ?12,
+                parent_id = NULL, updated_at = ?13, sync_dirty = 0
+             WHERE id = ?14",
+            params![
+                remote.title,
+                remote.notes,
+                remote.due_date,
+                remote.due_time,
+                remote.start_date,
+                remote.priority.clamp(0, 3),
+                if remote.completed { 1 } else { 0 },
+                remote.recurrence,
+                place_id,
+                remote.uid,
+                remote.etag,
+                remote.href,
+                now,
+                id,
+            ],
+        )?;
+        id
+    } else {
+        let position = next_position(conn, None)?;
+        conn.execute(
+            "INSERT INTO tasks (list_id, parent_id, title, notes, due_date, due_time, start_date,
+                priority, completed, recurrence, place_id, reminders, collapsed, position,
+                created_at, updated_at, caldav_uid, caldav_href, caldav_etag, deleted, sync_dirty)
+             VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '[]', 0, ?11, ?12, ?12, ?13, ?14, ?15, 0, 0)",
+            params![
+                list_id,
+                remote.title,
+                remote.notes,
+                remote.due_date,
+                remote.due_time,
+                remote.start_date,
+                remote.priority.clamp(0, 3),
+                if remote.completed { 1 } else { 0 },
+                remote.recurrence,
+                place_id,
+                position,
+                now,
+                remote.uid,
+                remote.href,
+                remote.etag,
+            ],
+        )?;
+        conn.last_insert_rowid()
+    };
+    set_tags(conn, id, &tag_ids)?;
+    Ok(id)
+}
+
+pub fn set_task_parent(conn: &Connection, task_id: i64, parent_id: Option<i64>) -> rusqlite::Result<()> {
+    if parent_id == Some(task_id) {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE tasks SET parent_id = ?1 WHERE id = ?2",
+        params![parent_id, task_id],
+    )?;
+    Ok(())
 }

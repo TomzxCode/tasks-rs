@@ -8,7 +8,7 @@
   const GROUPS_KEY = 'tasks-rs-drawer-groups';
   const SEARCH_RETURN_KEY = 'tasks-rs-search-return';
 
-  let state = { lists: [], tags: [], places: [], today: '' };
+  let state = { lists: [], tags: [], places: [], accounts: [], today: '' };
   let settings = loadSettings();
   let snackbarTimer = null;
   let snackbarUndo = null;
@@ -65,10 +65,11 @@
         lists: Array.isArray(parsed.lists) ? parsed.lists : [],
         tags: Array.isArray(parsed.tags) ? parsed.tags : [],
         places: Array.isArray(parsed.places) ? parsed.places : [],
+        accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
         today: parsed.today || '',
       };
     } catch (error) {
-      state = { lists: [], tags: [], places: [], today: '' };
+      state = { lists: [], tags: [], places: [], accounts: [], today: '' };
     }
   }
 
@@ -1071,6 +1072,161 @@
     );
   }
 
+  /* ---------- CalDAV sync ---------- */
+
+  function syncSummary(stats) {
+    if (!stats) return 'Sync finished';
+    if (Array.isArray(stats.errors) && stats.errors.length > 0) {
+      return `Sync finished with errors: ${stats.errors[0]}`;
+    }
+    if (!stats.lists) return 'No CalDAV lists to sync';
+    const lists = `${stats.synced}/${stats.lists} list${stats.lists === 1 ? '' : 's'}`;
+    return `Synced ${lists} (${stats.created || 0} new, ${stats.updated || 0} updated, ${stats.deleted || 0} deleted)`;
+  }
+
+  async function syncAll() {
+    const buttons = $all('[data-action="sync-all"]');
+    buttons.forEach((button) => button.classList.add('spinning'));
+    const form = getForm();
+    if (form) {
+      try {
+        await saveEditor();
+      } catch (error) {
+        buttons.forEach((button) => button.classList.remove('spinning'));
+        showSnackbar('Could not save task');
+        return;
+      }
+    }
+    try {
+      const response = await fetch('/api/caldav/sync', { method: 'POST' });
+      if (!response.ok) throw new Error('sync failed');
+      const stats = await response.json();
+      await navigate(window.location.pathname + window.location.search, 'replace', { skipSave: true });
+      showSnackbar(syncSummary(stats));
+    } catch (error) {
+      buttons.forEach((button) => button.classList.remove('spinning'));
+      showSnackbar('CalDAV sync failed');
+      console.error(error);
+    }
+  }
+
+  function showCaldavError(message) {
+    const box = $('#caldav-error');
+    if (box) {
+      box.textContent = message;
+      box.hidden = false;
+    }
+    const button = $('#caldav-connect');
+    if (button) {
+      button.disabled = false;
+      button.textContent = 'Connect';
+    }
+  }
+
+  function openCaldavModal() {
+    const fields = ['#caldav-name', '#caldav-server', '#caldav-username', '#caldav-password'];
+    fields.forEach((selector) => {
+      const input = $(selector);
+      if (input) input.value = '';
+    });
+    const insecure = $('#caldav-insecure');
+    if (insecure) insecure.checked = false;
+    const error = $('#caldav-error');
+    if (error) {
+      error.hidden = true;
+      error.textContent = '';
+    }
+    const button = $('#caldav-connect');
+    if (button) {
+      button.disabled = false;
+      button.textContent = 'Connect';
+    }
+    openModal('modal-caldav');
+    const name = $('#caldav-name');
+    if (name) setTimeout(() => name.focus(), 20);
+  }
+
+  async function connectCaldav() {
+    const name = ($('#caldav-name')?.value || '').trim();
+    const serverUrl = ($('#caldav-server')?.value || '').trim();
+    const username = ($('#caldav-username')?.value || '').trim();
+    const password = $('#caldav-password')?.value || '';
+    const allowInsecure = Boolean($('#caldav-insecure')?.checked);
+    const error = $('#caldav-error');
+    if (error) error.hidden = true;
+    if (!serverUrl) {
+      showCaldavError('Server URL is required.');
+      return;
+    }
+    if (!username) {
+      showCaldavError('Username is required.');
+      return;
+    }
+    const button = $('#caldav-connect');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Connecting...';
+    }
+    try {
+      const response = await fetch('/api/caldav/accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          server_url: serverUrl,
+          username,
+          password,
+          allow_insecure: allowInsecure,
+        }),
+      });
+      if (!response.ok) {
+        let message = 'Could not connect to the CalDAV server.';
+        try {
+          const data = await response.json();
+          if (data && data.error) message = data.error;
+        } catch (error) {}
+        showCaldavError(message);
+        return;
+      }
+      const data = await response.json();
+      closeModal();
+      const firstList = data.lists && data.lists[0];
+      const target = firstList ? `/?view=list-${firstList.id}` : '/';
+      await navigate(target, 'push');
+      const stats = data.sync || {};
+      if (Array.isArray(stats.errors) && stats.errors.length > 0) {
+        showSnackbar(`Connected, but sync reported: ${stats.errors[0]}`);
+      } else {
+        const changed = (stats.created || 0) + (stats.updated || 0);
+        showSnackbar(`CalDAV account connected (${changed} task${changed === 1 ? '' : 's'} synced)`);
+      }
+    } catch (error) {
+      showCaldavError('Could not connect to the CalDAV server.');
+      console.error(error);
+    }
+  }
+
+  function removeAccount(button) {
+    const id = button.dataset.id;
+    const name = button.dataset.name || 'this account';
+    openConfirm(
+      'Remove CalDAV account?',
+      `This removes ${name} and its local lists and tasks. Remote tasks are not deleted.`,
+      'Remove',
+      async () => {
+        try {
+          const response = await fetch(`/api/caldav/accounts/${id}`, { method: 'DELETE' });
+          if (!response.ok) throw new Error('delete failed');
+          await navigate('/', 'replace');
+          showSnackbar('CalDAV account removed');
+        } catch (error) {
+          showSnackbar('Could not remove CalDAV account');
+          console.error(error);
+        }
+      },
+    );
+  }
+
   /* ---------- Task actions ---------- */
 
   async function toggleTask(button) {
@@ -1349,6 +1505,18 @@
         return true;
       case 'delete-task':
         deleteTask();
+        return true;
+      case 'sync-all':
+        syncAll();
+        return true;
+      case 'open-caldav-account':
+        openCaldavModal();
+        return true;
+      case 'connect-caldav':
+        connectCaldav();
+        return true;
+      case 'remove-account':
+        removeAccount(element);
         return true;
       case 'open-new-entity':
         openEntityModal(element.dataset.entity || 'list', null);

@@ -6,6 +6,58 @@ pub struct TaskList {
     pub name: String,
     pub color: String,
     pub icon: String,
+    pub caldav_account_id: Option<i64>,
+    pub caldav_url: Option<String>,
+    pub caldav_last_error: Option<String>,
+    pub last_synced_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct CalDavAccount {
+    pub id: i64,
+    pub name: String,
+    pub server_url: String,
+    pub username: String,
+    pub allow_insecure: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct CalDavAccountSecret {
+    pub account: CalDavAccount,
+    pub password: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
+pub struct CalDavAccountInput {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub server_url: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub allow_insecure: Option<bool>,
+}
+
+/// A VTODO parsed from a CalDAV resource together with its resource metadata.
+#[derive(Clone, Debug, Default)]
+pub struct RemoteTodo {
+    pub href: String,
+    pub etag: Option<String>,
+    pub uid: String,
+    pub title: String,
+    pub notes: String,
+    pub due_date: Option<String>,
+    pub due_time: Option<String>,
+    pub start_date: Option<String>,
+    pub priority: i64,
+    pub completed: bool,
+    pub recurrence: Option<String>,
+    pub parent_uid: Option<String>,
+    pub tags: Vec<String>,
+    pub place: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -44,6 +96,12 @@ pub struct Task {
     pub position: i64,
     pub created_at: String,
     pub updated_at: String,
+    pub caldav_uid: Option<String>,
+    pub caldav_href: Option<String>,
+    pub caldav_etag: Option<String>,
+    pub deleted: bool,
+    #[serde(skip)]
+    pub sync_dirty: bool,
 }
 
 impl Task {

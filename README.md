@@ -32,7 +32,7 @@ with the sample data.
 
 - Filters for Today, Upcoming, All Tasks and Completed.
 - Lists, tags and places in the drawer, with creation, rename, color and icon
-  editing, and deletion. Deleting a list moves its tasks to another list.
+  editing, and deletion. Deleting a local list moves its tasks to another list.
 - Task list grouped by Overdue, Today, Tomorrow, Upcoming, Later, No date and
   Completed, with collapsible sections and nested subtasks.
 - Task rows with priority colored checkboxes, due labels, notes preview with
@@ -46,6 +46,34 @@ with the sample data.
   upstream color picker, stored in `localStorage`.
 - Responsive layout: three panes on wide screens, an off-canvas drawer and a
   full screen editor on narrow screens.
+- CalDAV sync: connect an account from Settings > Look and feel >
+  Synchronization, discover VTODO calendars as task lists, and sync them with
+  the drawer or account sync buttons.
+
+## CalDAV sync
+
+Enter the CalDAV server URL, username and password in the Add CalDAV account
+dialog. Common URLs are `https://cloud.example.com/remote.php/dav/` for
+Nextcloud and `https://host/radicale/username/` for Radicale. Servers that
+publish `/.well-known/caldav` are also supported. Use the self-signed
+certificate option when the server certificate is not trusted by the system.
+
+On connect, the app discovers calendars with VTODO support and creates a list
+for each one. Sync works as follows:
+
+- Pulls remote VTODOs and maps title, description, dates, priority, status,
+  repeat rule, categories (as tags), location (as places) and parent links
+  (as subtasks).
+- Pushes local creates, edits, completions and deletions. Deletions are
+  queued as tombstones until the remote delete succeeds.
+- Uses ETags with `If-Match` and `If-None-Match`. When the server changed a
+  task since the last sync, the server version wins and the list shows a sync
+  error icon until the next clean sync.
+- Stores account passwords in the local SQLite file. The API never returns
+  stored passwords.
+
+Reminders and collapsed subtask state stay local. Deleting a CalDAV list in
+the app or removing an account removes the local copy only, not remote tasks.
 
 ## Layout
 
@@ -55,11 +83,17 @@ with the sample data.
 - `src/render.rs` renders the page, drawer, task list, editor and dialogs with
   Maud.
 - `src/view.rs` contains views, counts, sorting, grouping and date formatting.
-- `src/api.rs` exposes JSON endpoints for tasks, lists, tags and places.
-- `src/db.rs` creates the SQLite schema, seeds sample data and runs queries.
+- `src/api.rs` exposes JSON endpoints for tasks, lists, tags, places and
+  CalDAV accounts.
+- `src/db.rs` creates the SQLite schema, seeds sample data, runs migrations and
+  executes queries.
+- `src/caldav.rs` handles discovery, REPORT, PUT and DELETE requests and merges
+  remote changes with local tasks.
+- `src/ical.rs` parses and writes VTODO iCalendar data.
 - `static/app.css` and `static/app.js` are the styles and browser behavior.
 - `tests/api.rs` covers page rendering, CRUD, filtering, escaping and error
-  responses.
+  responses. `tests/caldav.rs` runs sync round trips against a local mock
+  CalDAV server.
 
 ## Test
 
@@ -69,6 +103,7 @@ cargo test
 
 ## Scope
 
-This is a local single user app without account sync. Reminders and repeat rules
-are stored and displayed, but the browser app does not schedule notifications or
-create next occurrences for recurring tasks. Notes are shown as plain text.
+This is a local single user app. CalDAV is the only sync backend. Reminders and
+repeat rules are stored, synced when present and displayed, but the browser
+app does not schedule notifications or create next occurrences for recurring
+tasks. Notes are shown as plain text.

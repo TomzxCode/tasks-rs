@@ -5,7 +5,7 @@ use maud::{html, Markup, PreEscaped, DOCTYPE};
 use rusqlite::Connection;
 use serde::Deserialize;
 
-use crate::models::{Place, Tag, Task, TaskList};
+use crate::models::{CalDavAccount, Place, Tag, Task, TaskList};
 use crate::view::{
     bucket_for, build_url, compute_counts, content_color, due_display, parse_date,
     recurrence_display, reminder_display, row_due_label, sort_tasks, start_display,
@@ -28,6 +28,7 @@ pub struct PageData {
     pub lists: Vec<TaskList>,
     pub tags: Vec<Tag>,
     pub places: Vec<Place>,
+    pub accounts: Vec<CalDavAccount>,
     pub tasks: Vec<Task>,
     pub today: NaiveDate,
     pub view: View,
@@ -113,6 +114,7 @@ pub fn render_page(conn: &Connection, query: &PageQuery) -> rusqlite::Result<Str
     let lists = crate::db::all_lists(conn)?;
     let tags = crate::db::all_tags(conn)?;
     let places = crate::db::all_places(conn)?;
+    let accounts = crate::db::all_accounts(conn)?;
     let tasks = crate::db::all_tasks(conn)?;
     let today = today();
     let view = View::parse(query.view.as_deref(), &lists, &tags, &places);
@@ -127,6 +129,7 @@ pub fn render_page(conn: &Connection, query: &PageQuery) -> rusqlite::Result<Str
         lists,
         tags,
         places,
+        accounts,
         tasks,
         today,
         view,
@@ -202,6 +205,7 @@ fn render_app(data: &PageData) -> Markup {
         "lists": data.lists,
         "tags": data.tags,
         "places": data.places,
+        "accounts": data.accounts,
         "today": data.today.format("%Y-%m-%d").to_string(),
     })
     .to_string()
@@ -268,6 +272,7 @@ fn render_sidebar(data: &PageData) -> Markup {
             None,
             count,
             data.view == view,
+            None,
         ));
     }
 
@@ -284,6 +289,7 @@ fn render_sidebar(data: &PageData) -> Markup {
             Some(&tag.color),
             count,
             data.view == view,
+            None,
         ));
     }
 
@@ -300,6 +306,7 @@ fn render_sidebar(data: &PageData) -> Markup {
             Some(&place.color),
             count,
             data.view == view,
+            None,
         ));
     }
 
@@ -314,6 +321,7 @@ fn render_sidebar(data: &PageData) -> Markup {
             Some(&list.color),
             count,
             data.view == view,
+            list.caldav_last_error.as_deref(),
         ));
     }
 
@@ -323,8 +331,15 @@ fn render_sidebar(data: &PageData) -> Markup {
                 button type="button" class="icon-btn" id="sidebar-menu-btn" data-action="toggle-sidebar" title="Collapse sidebar" aria-label="Toggle sidebar" {
                     (sym("menu", false))
                 }
-                button type="button" class="icon-btn" data-action="open-settings" title="Settings" aria-label="Settings" {
-                    (sym("settings", false))
+                div class="sidebar-header-actions" {
+                    @if !data.accounts.is_empty() {
+                        button type="button" class="icon-btn" id="sync-all-btn" data-action="sync-all" title="Sync CalDAV" aria-label="Sync CalDAV" {
+                            (sym("sync", false))
+                        }
+                    }
+                    button type="button" class="icon-btn" data-action="open-settings" title="Settings" aria-label="Settings" {
+                        (sym("settings", false))
+                    }
                 }
             }
             div class="drawer-scroll" id="drawer-scroll" {
@@ -382,6 +397,7 @@ fn render_drawer_link(
     color: Option<&str>,
     count: i64,
     selected: bool,
+    sync_error: Option<&str>,
 ) -> Markup {
     let class = if selected {
         "drawer-row drawer-filter-item selected"
@@ -395,6 +411,9 @@ fn render_drawer_link(
         a class=(class) href=(href) data-name=(label.to_lowercase()) title=(label) style=(style) {
             (sym(icon, false))
             span class="drawer-label" { (label) }
+            @if let Some(error) = sync_error {
+                span class="material-symbols-outlined drawer-sync-error" title=(format!("Sync error: {error}")) aria-label="Sync error" { "sync_problem" }
+            }
             @if count > 0 {
                 span class="drawer-count" { (count) }
             }
@@ -1169,6 +1188,33 @@ fn render_modals(data: &PageData) -> Markup {
                             (render_settings_swatch(name, color, *color == selected_color_default))
                         }
                     }
+                    div class="settings-section-title" { "Synchronization" }
+                    div class="account-list" id="caldav-accounts" {
+                        @if data.accounts.is_empty() {
+                            div class="settings-hint" { "No CalDAV accounts connected." }
+                        }
+                        @for account in &data.accounts {
+                            div class="account-row" {
+                                span class="material-symbols-outlined account-icon" aria-hidden="true" { "cloud" }
+                                div class="account-info" {
+                                    div class="account-name" { (account.name) }
+                                    div class="account-url" { (account.server_url) }
+                                }
+                                button type="button" class="icon-btn icon-btn-sm" data-action="sync-all" title="Sync now" aria-label="Sync now" {
+                                    (sym("sync", false))
+                                }
+                                button type="button" class="icon-btn icon-btn-sm" data-action="remove-account" data-id=(account.id) data-name=(account.name) title="Remove account" aria-label="Remove account" {
+                                    (sym("delete", false))
+                                }
+                            }
+                        }
+                        div class="account-actions" {
+                            button type="button" class="btn-tonal" data-action="open-caldav-account" {
+                                (sym("add", false))
+                                span { "Add CalDAV account" }
+                            }
+                        }
+                    }
                     div class="settings-about" {
                         span class="settings-about-title" { "Tasks" }
                         span class="settings-about-subtitle" { "Web UI in Rust, modeled on tasks.org" }
@@ -1176,6 +1222,33 @@ fn render_modals(data: &PageData) -> Markup {
                 }
                 div class="modal-footer" {
                     button type="button" class="btn-filled" data-close-modal { "Close" }
+                }
+            }
+
+            div class="modal-card" id="modal-caldav" hidden {
+                div class="modal-header" {
+                    h2 { "Add CalDAV account" }
+                    button type="button" class="icon-btn" data-close-modal aria-label="Close" { (sym("close", false)) }
+                }
+                div class="modal-body" {
+                    label class="field-label" for="caldav-name" { "Account name" }
+                    input type="text" id="caldav-name" class="text-input" placeholder="e.g. Nextcloud" autocomplete="off";
+                    label class="field-label" for="caldav-server" { "Server URL" }
+                    input type="url" id="caldav-server" class="text-input" placeholder="https://example.com/remote.php/dav/" autocomplete="off" spellcheck="false";
+                    div class="field-hint" { "Enter the CalDAV URL for your server." }
+                    label class="field-label" for="caldav-username" { "Username" }
+                    input type="text" id="caldav-username" class="text-input" autocomplete="username" spellcheck="false";
+                    label class="field-label" for="caldav-password" { "Password" }
+                    input type="password" id="caldav-password" class="text-input" autocomplete="current-password";
+                    label class="checkbox-row" {
+                        input type="checkbox" id="caldav-insecure";
+                        span { "Allow self-signed certificates" }
+                    }
+                    div class="form-error" id="caldav-error" hidden {}
+                }
+                div class="modal-footer" {
+                    button type="button" class="btn-text" data-close-modal { "Cancel" }
+                    button type="button" class="btn-filled" id="caldav-connect" data-action="connect-caldav" { "Connect" }
                 }
             }
 

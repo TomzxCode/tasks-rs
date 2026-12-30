@@ -1,11 +1,12 @@
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{post, put};
+use axum::routing::{delete, post, put};
 use axum::{Json, Router};
 use serde_json::json;
 
-use crate::models::{EntityInput, Task, TaskInput, Tag, TaskList, Place};
+use crate::caldav::{self, ConnectedAccount, SyncStats};
+use crate::models::{CalDavAccountInput, EntityInput, Place, Tag, Task, TaskInput, TaskList};
 use crate::{db, AppState};
 
 pub struct ApiError {
@@ -34,6 +35,12 @@ impl ApiError {
     }
 }
 
+impl From<caldav::CalDavError> for ApiError {
+    fn from(error: caldav::CalDavError) -> Self {
+        Self::new(error.status(), error.message())
+    }
+}
+
 impl From<rusqlite::Error> for ApiError {
     fn from(error: rusqlite::Error) -> Self {
         Self::internal(error.to_string())
@@ -58,6 +65,9 @@ pub fn api_router() -> Router<AppState> {
         .route("/tags/{id}", put(update_tag).delete(delete_tag_handler))
         .route("/places", post(create_place))
         .route("/places/{id}", put(update_place).delete(delete_place_handler))
+        .route("/caldav/accounts", post(connect_caldav_account))
+        .route("/caldav/accounts/{id}", delete(delete_caldav_account_handler))
+        .route("/caldav/sync", post(sync_caldav))
 }
 
 async fn create_task(
@@ -263,4 +273,32 @@ async fn delete_place_handler(
     } else {
         Err(ApiError::not_found("Place not found"))
     }
+}
+
+async fn connect_caldav_account(
+    State(state): State<AppState>,
+    Json(input): Json<CalDavAccountInput>,
+) -> Result<(StatusCode, Json<ConnectedAccount>), ApiError> {
+    let connected = caldav::connect_account(&state, input).await?;
+    Ok((StatusCode::CREATED, Json(connected)))
+}
+
+async fn delete_caldav_account_handler(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+    if db::delete_account(&conn, id)? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("CalDAV account not found"))
+    }
+}
+
+async fn sync_caldav(State(state): State<AppState>) -> Json<SyncStats> {
+    let stats = caldav::sync_all_lists(&state).await;
+    Json(stats)
 }
