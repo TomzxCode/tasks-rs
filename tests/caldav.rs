@@ -31,6 +31,7 @@ struct MockData {
 struct MockState {
     inner: Arc<Mutex<MockData>>,
     require_digest: bool,
+    auth_header: Arc<Mutex<String>>,
 }
 
 impl MockState {
@@ -38,6 +39,7 @@ impl MockState {
         Self {
             inner: Arc::new(Mutex::new(MockData::default())),
             require_digest: false,
+            auth_header: Arc::new(Mutex::new(AUTH_HEADER.to_string())),
         }
     }
 
@@ -45,7 +47,12 @@ impl MockState {
         Self {
             inner: Arc::new(Mutex::new(MockData::default())),
             require_digest: true,
+            auth_header: Arc::new(Mutex::new(AUTH_HEADER.to_string())),
         }
+    }
+
+    fn set_auth_header(&self, value: &str) {
+        *self.auth_header.lock().unwrap() = value.to_string();
     }
 
     fn add_item(&self, name: &str, ics: &str, etag: &str) {
@@ -149,7 +156,7 @@ async fn mock_handler(State(state): State<MockState>, request: Request<Body>) ->
                 .body(Body::empty())
                 .unwrap();
         }
-    } else if auth != AUTH_HEADER {
+    } else if auth != state.auth_header.lock().unwrap().as_str() {
         return Response::builder()
             .status(StatusCode::UNAUTHORIZED)
             .header(header::WWW_AUTHENTICATE, "Basic realm=\"CalDAV\"")
@@ -583,6 +590,195 @@ async fn caldav_settings_modal_lists_accounts_after_connect() {
     assert!(page.contains("modal-caldav"));
     assert!(page.contains("data-account-interval"));
     assert!(page.contains("Manual only"));
+}
+
+#[tokio::test]
+async fn caldav_account_fields_can_be_edited() {
+    let mock = MockState::new();
+    let server_url = spawn_mock(mock.clone()).await;
+    let state = AppState::in_memory().expect("app state");
+    let router = app(state.clone());
+
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/api/caldav/accounts",
+        Some(json!({
+            "name": "Original",
+            "server_url": server_url,
+            "username": "alice",
+            "password": "secret",
+            "allow_insecure": false,
+            "sync_interval_secs": 0
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let connected = parse(&body);
+    let account_id = connected["account"]["id"].as_i64().unwrap();
+    let list_id = connected["lists"][0]["id"].as_i64().unwrap();
+
+    // Interval-only updates keep existing behavior.
+    let (status, body) = send(
+        &router,
+        Method::PUT,
+        &format!("/api/caldav/accounts/{account_id}"),
+        Some(json!({ "sync_interval_secs": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let account = parse(&body);
+    assert_eq!(account["name"], "Original");
+    assert_eq!(account["sync_interval_secs"], 60);
+
+    // Rename, toggle certificate permission, change interval, and keep the stored password.
+    let (status, body) = send(
+        &router,
+        Method::PUT,
+        &format!("/api/caldav/accounts/{account_id}"),
+        Some(json!({
+            "name": "Renamed",
+            "server_url": server_url,
+            "username": "alice",
+            "password": "",
+            "allow_insecure": true,
+            "sync_interval_secs": 300
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let account = parse(&body);
+    assert_eq!(account["name"], "Renamed");
+    assert_eq!(account["server_url"], server_url);
+    assert_eq!(account["username"], "alice");
+    assert_eq!(account["allow_insecure"], true);
+    assert_eq!(account["sync_interval_secs"], 300);
+    assert!(account.get("password").is_none());
+    {
+        let conn = state.db.lock().unwrap();
+        let secret = db::get_account_secret(&conn, account_id)
+            .unwrap()
+            .expect("account secret");
+        assert_eq!(secret.password, "secret");
+        assert_eq!(secret.account.name, "Renamed");
+        assert!(secret.account.allow_insecure);
+    }
+
+    let (_, page) = send(&router, Method::GET, "/?view=list-1&settings=sync", None).await;
+    assert!(page.contains("Renamed"));
+    assert!(page.contains("data-action=\"edit-account\""));
+    assert!(page.contains("id=\"caldav-modal-title\""));
+
+    // Wrong credentials are rejected during validation and leave the account unchanged.
+    let (status, body) = send(
+        &router,
+        Method::PUT,
+        &format!("/api/caldav/accounts/{account_id}"),
+        Some(json!({
+            "name": "Should not save",
+            "server_url": server_url,
+            "username": "alice",
+            "password": "wrong",
+            "allow_insecure": true,
+            "sync_interval_secs": 300
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(body.contains("authentication failed"), "{body}");
+    {
+        let conn = state.db.lock().unwrap();
+        let secret = db::get_account_secret(&conn, account_id)
+            .unwrap()
+            .expect("account secret");
+        assert_eq!(secret.account.name, "Renamed");
+        assert_eq!(secret.password, "secret");
+    }
+
+    // Empty username is rejected.
+    let (status, body) = send(
+        &router,
+        Method::PUT,
+        &format!("/api/caldav/accounts/{account_id}"),
+        Some(json!({
+            "server_url": server_url,
+            "username": "   "
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("Username is required"), "{body}");
+
+    // Change the password. The mock server now expects "alice:secret2".
+    mock.set_auth_header("Basic YWxpY2U6c2VjcmV0Mg==");
+    let (status, body) = send(
+        &router,
+        Method::PUT,
+        &format!("/api/caldav/accounts/{account_id}"),
+        Some(json!({
+            "name": "Renamed",
+            "server_url": server_url,
+            "username": "alice",
+            "password": "secret2",
+            "allow_insecure": true,
+            "sync_interval_secs": 300
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    {
+        let conn = state.db.lock().unwrap();
+        let secret = db::get_account_secret(&conn, account_id)
+            .unwrap()
+            .expect("account secret");
+        assert_eq!(secret.password, "secret2");
+    }
+
+    // Move the account to another server; the existing list follows the discovered calendar.
+    let mock2 = MockState::new();
+    mock2.set_auth_header("Basic YWxpY2U6c2VjcmV0Mg==");
+    mock2.add_item(
+        "remote-2.ics",
+        &remote_ics("remote-2", "From new server"),
+        "\"etag-2\"",
+    );
+    let server_url2 = spawn_mock(mock2.clone()).await;
+    let (status, body) = send(
+        &router,
+        Method::PUT,
+        &format!("/api/caldav/accounts/{account_id}"),
+        Some(json!({
+            "name": "Renamed",
+            "server_url": server_url2,
+            "username": "alice",
+            "password": "secret2",
+            "allow_insecure": true,
+            "sync_interval_secs": 300
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(parse(&body)["server_url"], server_url2);
+    {
+        let conn = state.db.lock().unwrap();
+        let list = db::get_list(&conn, list_id).unwrap().expect("list");
+        assert_eq!(
+            list.caldav_url.as_deref(),
+            Some(format!("{}{}", server_url2.trim_end_matches('/'), COLLECTION_PATH).as_str())
+        );
+    }
+
+    let (status, body) = send(&router, Method::POST, "/api/caldav/sync", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stats = parse(&body);
+    assert_eq!(stats["errors"].as_array().unwrap().len(), 0, "{body}");
+    {
+        let conn = state.db.lock().unwrap();
+        assert!(db::tasks_for_list_including_deleted(&conn, list_id)
+            .unwrap()
+            .iter()
+            .any(|task| task.title == "From new server"));
+    }
 }
 
 fn linked_ics(uid: &str, title: &str, parent_uid: Option<&str>) -> String {

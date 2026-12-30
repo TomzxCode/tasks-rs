@@ -88,7 +88,9 @@ with the sample data.
   Backups, Advanced and About.
 - CalDAV sync: connect an account from Settings > Synchronization, discover
   VTODO calendars as task lists, and sync them with the drawer or account sync
-  buttons.
+  buttons. Account settings (name, server URL, username, password and
+  self-signed certificate permission) can be edited later from each account
+  row.
 
 ## CalDAV sync
 

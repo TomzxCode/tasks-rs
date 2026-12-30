@@ -44,12 +44,6 @@ pub struct CalDavAccountInput {
     pub sync_interval_secs: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Default)]
-pub struct CalDavAccountUpdateInput {
-    #[serde(default)]
-    pub sync_interval_secs: Option<u64>,
-}
-
 /// A VTODO parsed from a CalDAV resource together with its resource metadata.
 #[derive(Clone, Debug, Default)]
 pub struct RemoteTodo {

@@ -1193,14 +1193,30 @@ pub fn get_account(conn: &Connection, id: i64) -> rusqlite::Result<Option<CalDav
     .optional()
 }
 
-pub fn update_account_interval(
+pub fn update_account(
     conn: &Connection,
     id: i64,
+    name: &str,
+    server_url: &str,
+    username: &str,
+    password: &str,
+    allow_insecure: bool,
     sync_interval_secs: u64,
 ) -> rusqlite::Result<Option<CalDavAccount>> {
     let changed = conn.execute(
-        "UPDATE caldav_accounts SET sync_interval_secs = ?1 WHERE id = ?2",
-        params![sync_interval_secs as i64, id],
+        "UPDATE caldav_accounts
+         SET name = ?1, server_url = ?2, username = ?3, password = ?4,
+             allow_insecure = ?5, sync_interval_secs = ?6
+         WHERE id = ?7",
+        params![
+            name,
+            server_url,
+            username,
+            password,
+            if allow_insecure { 1 } else { 0 },
+            sync_interval_secs as i64,
+            id
+        ],
     )?;
     if changed == 0 {
         return Ok(None);
@@ -1251,6 +1267,18 @@ pub fn set_list_sync_error(
     conn.execute(
         "UPDATE lists SET caldav_last_error = ?1 WHERE id = ?2",
         params![error, list_id],
+    )?;
+    Ok(())
+}
+
+pub fn update_caldav_list_url(
+    conn: &Connection,
+    list_id: i64,
+    url: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE lists SET caldav_url = ?1 WHERE id = ?2",
+        params![url, list_id],
     )?;
     Ok(())
 }

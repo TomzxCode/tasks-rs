@@ -41,6 +41,7 @@
   let snackbarUndo = null;
   let confirmCallback = null;
   let entityModal = { entity: 'list', id: null, color: '#2196F3', icon: 'list' };
+  let caldavModalAccountId = null;
   let searchDebounce = null;
   let navSeq = 0;
   let bootstrapped = false;
@@ -2703,6 +2704,10 @@
     }
   }
 
+  function caldavModalButtonLabel() {
+    return caldavModalAccountId ? 'Save' : 'Connect';
+  }
+
   function showCaldavError(message) {
     const box = $('#caldav-error');
     if (box) {
@@ -2712,20 +2717,49 @@
     const button = $('#caldav-connect');
     if (button) {
       button.disabled = false;
-      button.textContent = 'Connect';
+      button.textContent = caldavModalButtonLabel();
     }
   }
 
-  function openCaldavModal() {
-    const fields = ['#caldav-name', '#caldav-server', '#caldav-username', '#caldav-password'];
-    fields.forEach((selector) => {
+  function openCaldavModal(account = null) {
+    caldavModalAccountId = account ? account.id : null;
+    const editing = Boolean(account);
+    const title = $('#caldav-modal-title');
+    if (title) title.textContent = editing ? 'Edit CalDAV account' : 'Add CalDAV account';
+    const values = editing
+      ? {
+          '#caldav-name': account.name || '',
+          '#caldav-server': account.server_url || '',
+          '#caldav-username': account.username || '',
+          '#caldav-password': '',
+        }
+      : {
+          '#caldav-name': '',
+          '#caldav-server': '',
+          '#caldav-username': '',
+          '#caldav-password': '',
+        };
+    for (const [selector, value] of Object.entries(values)) {
       const input = $(selector);
-      if (input) input.value = '';
-    });
+      if (input) input.value = value;
+    }
+    const password = $('#caldav-password');
+    if (password) {
+      password.placeholder = editing ? 'Leave blank to keep current password' : '';
+    }
     const insecure = $('#caldav-insecure');
-    if (insecure) insecure.checked = false;
+    if (insecure) insecure.checked = Boolean(editing && account.allow_insecure);
     const interval = $('#caldav-interval');
-    if (interval) interval.value = '30';
+    if (interval) {
+      interval.value = editing ? String(account.sync_interval_secs) : '30';
+      if (Array.from(interval.options).every((option) => option.value !== interval.value)) {
+        const option = document.createElement('option');
+        option.value = interval.value;
+        option.textContent = `${interval.value} seconds`;
+        interval.append(option);
+        interval.value = option.value;
+      }
+    }
     const error = $('#caldav-error');
     if (error) {
       error.hidden = true;
@@ -2734,7 +2768,7 @@
     const button = $('#caldav-connect');
     if (button) {
       button.disabled = false;
-      button.textContent = 'Connect';
+      button.textContent = caldavModalButtonLabel();
     }
     openModal('modal-caldav');
     const name = $('#caldav-name');
@@ -2742,6 +2776,8 @@
   }
 
   async function connectCaldav() {
+    const editingId = caldavModalAccountId;
+    const editing = Boolean(editingId);
     const name = ($('#caldav-name')?.value || '').trim();
     const serverUrl = ($('#caldav-server')?.value || '').trim();
     const username = ($('#caldav-username')?.value || '').trim();
@@ -2761,23 +2797,28 @@
     const button = $('#caldav-connect');
     if (button) {
       button.disabled = true;
-      button.textContent = 'Connecting...';
+      button.textContent = editing ? 'Saving...' : 'Connecting...';
     }
     try {
-      const response = await fetch('/api/caldav/accounts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name,
-          server_url: serverUrl,
-          username,
-          password,
-          allow_insecure: allowInsecure,
-          sync_interval_secs: syncInterval,
-        }),
-      });
+      const response = await fetch(
+        editing ? `/api/caldav/accounts/${editingId}` : '/api/caldav/accounts',
+        {
+          method: editing ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            server_url: serverUrl,
+            username,
+            password,
+            allow_insecure: allowInsecure,
+            sync_interval_secs: syncInterval,
+          }),
+        },
+      );
       if (!response.ok) {
-        let message = 'Could not connect to the CalDAV server.';
+        let message = editing
+          ? 'Could not update the CalDAV account.'
+          : 'Could not connect to the CalDAV server.';
         try {
           const data = await response.json();
           if (data && data.error) message = data.error;
@@ -2786,6 +2827,16 @@
         return;
       }
       const data = await response.json();
+      if (editing) {
+        closeModal();
+        const account = (state.accounts || []).find((item) => item.id === editingId);
+        if (account) Object.assign(account, data);
+        await navigate(window.location.pathname + window.location.search, 'replace', {
+          skipSave: true,
+        });
+        showSnackbar('CalDAV account updated');
+        return;
+      }
       closeModal();
       const firstList = data.lists && data.lists[0];
       const target = firstList ? `/?view=list-${firstList.id}` : '/';
@@ -2798,7 +2849,11 @@
         showSnackbar(`CalDAV account connected (${changed} task${changed === 1 ? '' : 's'} synced)`);
       }
     } catch (error) {
-      showCaldavError('Could not connect to the CalDAV server.');
+      showCaldavError(
+        editing
+          ? 'Could not update the CalDAV account.'
+          : 'Could not connect to the CalDAV server.',
+      );
       console.error(error);
     }
   }
@@ -3421,6 +3476,12 @@
       case 'open-caldav-account':
         openCaldavModal();
         return true;
+      case 'edit-account': {
+        const id = Number(element.dataset.id);
+        const account = (state.accounts || []).find((item) => item.id === id);
+        if (account) openCaldavModal(account);
+        return true;
+      }
       case 'connect-caldav':
         connectCaldav();
         return true;

@@ -7,8 +7,7 @@ use serde_json::json;
 
 use crate::caldav::{self, ConnectedAccount, SyncStats};
 use crate::models::{
-    CalDavAccount, CalDavAccountInput, CalDavAccountUpdateInput, EntityInput, Place, Tag, Task,
-    TaskInput, TaskList,
+    CalDavAccount, CalDavAccountInput, EntityInput, Place, Tag, Task, TaskInput, TaskList,
 };
 use crate::view::{
     default_completed_ascending, default_group_ascending, default_sort_ascending,
@@ -363,24 +362,10 @@ async fn caldav_status(State(state): State<AppState>) -> Json<crate::sync::SyncS
 async fn update_caldav_account(
     State(state): State<AppState>,
     Path(id): Path<i64>,
-    Json(input): Json<CalDavAccountUpdateInput>,
+    Json(input): Json<CalDavAccountInput>,
 ) -> Result<Json<CalDavAccount>, ApiError> {
-    let Some(interval) = input.sync_interval_secs else {
-        return Err(ApiError::bad_request("sync_interval_secs is required"));
-    };
-    if interval > 2_592_000 {
-        return Err(ApiError::bad_request(
-            "Pull refresh interval must be 0 (manual) or at most 2592000 seconds",
-        ));
-    }
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| ApiError::internal("database lock poisoned"))?;
-    match db::update_account_interval(&conn, id, interval)? {
-        Some(account) => Ok(Json(account)),
-        None => Err(ApiError::not_found("CalDAV account not found")),
-    }
+    let account = caldav::update_account(&state, id, input).await?;
+    Ok(Json(account))
 }
 
 async fn backup_export(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {

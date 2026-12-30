@@ -1552,7 +1552,7 @@ fn render_modals(data: &PageData) -> Html {
 
             div class="modal-card" id="modal-caldav" hidden {
                 div class="modal-header" {
-                    h2 { "Add CalDAV account" }
+                    h2 id="caldav-modal-title" { "Add CalDAV account" }
                     button type="button" class="icon-btn" data-close-modal aria-label="Close" { (sym("close", false)) }
                 }
                 div class="modal-body" {
@@ -1971,6 +1971,9 @@ fn render_settings_detail(data: &PageData, section: &str) -> Html {
                                         }
                                     }
                                 }
+                            }
+                            button type="button" class="icon-btn icon-btn-sm" data-action="edit-account" data-id=(account.id) title="Edit account" aria-label="Edit account" {
+                                (sym("edit", false))
                             }
                             button type="button" class="icon-btn icon-btn-sm" data-action="sync-all" title="Sync now" aria-label="Sync now" {
                                 (sym("sync", false))

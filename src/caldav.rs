@@ -1574,6 +1574,167 @@ pub async fn connect_account(
     })
 }
 
+pub async fn update_account(
+    state: &AppState,
+    id: i64,
+    input: CalDavAccountInput,
+) -> Result<CalDavAccount, CalDavError> {
+    let existing = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| CalDavError::Internal("database lock poisoned".into()))?;
+        db::get_account_secret(&conn, id)
+            .map_err(|error| CalDavError::Internal(error.to_string()))?
+            .ok_or_else(|| CalDavError::NotFound("CalDAV account not found".into()))?
+    };
+    let old = existing.account;
+    let old_password = existing.password;
+
+    let name = input
+        .name
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| old.name.clone());
+    let server_url = match input.server_url {
+        Some(value) => {
+            let value = value.trim().to_string();
+            if value.is_empty() {
+                return Err(CalDavError::BadRequest("Server URL is required".into()));
+            }
+            Url::parse(&value)
+                .map_err(|error| CalDavError::BadRequest(format!("Invalid server URL: {error}")))?;
+            value
+        }
+        None => old.server_url.clone(),
+    };
+    let username = match input.username {
+        Some(value) => {
+            let value = value.trim().to_string();
+            if value.is_empty() {
+                return Err(CalDavError::BadRequest("Username is required".into()));
+            }
+            value
+        }
+        None => old.username.clone(),
+    };
+    let password = match input.password {
+        Some(value) if !value.is_empty() => value,
+        _ => old_password.clone(),
+    };
+    let allow_insecure = input.allow_insecure.unwrap_or(old.allow_insecure);
+    let sync_interval_secs = match input.sync_interval_secs {
+        Some(value) if value <= 2_592_000 => value,
+        Some(_) => {
+            return Err(CalDavError::BadRequest(
+                "Pull refresh interval must be 0 (manual) or at most 2592000 seconds".into(),
+            ))
+        }
+        None => old.sync_interval_secs,
+    };
+    let connection_changed = server_url != old.server_url
+        || username != old.username
+        || password != old_password
+        || allow_insecure != old.allow_insecure;
+
+    let discovered = if connection_changed {
+        let temp_secret = CalDavAccountSecret {
+            account: CalDavAccount {
+                id,
+                name: name.clone(),
+                server_url: server_url.clone(),
+                username: username.clone(),
+                allow_insecure,
+                sync_interval_secs,
+            },
+            password: password.clone(),
+        };
+        let client = build_client(allow_insecure)?;
+        let session = AuthSession::new(Auth::from_secret(&temp_secret));
+        Some(discover_calendars(&client, &session).await?)
+    } else {
+        None
+    };
+
+    let _sync_guard = state.sync_coord.lock().await;
+    let (account, list_ids) = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| CalDavError::Internal("database lock poisoned".into()))?;
+        let account = db::update_account(
+            &conn,
+            id,
+            &name,
+            &server_url,
+            &username,
+            &password,
+            allow_insecure,
+            sync_interval_secs,
+        )
+        .map_err(|error| CalDavError::Internal(error.to_string()))?
+        .ok_or_else(|| CalDavError::NotFound("CalDAV account not found".into()))?;
+
+        if let Some(calendars) = discovered {
+            let existing_lists: Vec<TaskList> = db::all_lists(&conn)
+                .map_err(|error| CalDavError::Internal(error.to_string()))?
+                .into_iter()
+                .filter(|list| list.caldav_account_id == Some(id))
+                .collect();
+            let mut matched_ids: HashSet<i64> = HashSet::new();
+            for calendar in calendars {
+                let matched = existing_lists
+                    .iter()
+                    .find(|list| {
+                        !matched_ids.contains(&list.id)
+                            && list.caldav_url.as_deref() == Some(calendar.url.as_str())
+                    })
+                    .or_else(|| {
+                        existing_lists.iter().find(|list| {
+                            !matched_ids.contains(&list.id) && list.name == calendar.name
+                        })
+                    });
+                if let Some(list) = matched {
+                    matched_ids.insert(list.id);
+                    if list.caldav_url.as_deref() != Some(calendar.url.as_str()) {
+                        db::update_caldav_list_url(&conn, list.id, &calendar.url)
+                            .map_err(|error| CalDavError::Internal(error.to_string()))?;
+                        db::set_list_sync_error(&conn, list.id, None)
+                            .map_err(|error| CalDavError::Internal(error.to_string()))?;
+                    }
+                } else {
+                    let list = db::create_caldav_list(
+                        &conn,
+                        id,
+                        &calendar.name,
+                        &calendar.color,
+                        "cloud",
+                        &calendar.url,
+                    )
+                    .map_err(|error| CalDavError::Internal(error.to_string()))?;
+                    matched_ids.insert(list.id);
+                }
+            }
+        }
+
+        let list_ids: Vec<i64> = db::all_lists(&conn)
+            .map_err(|error| CalDavError::Internal(error.to_string()))?
+            .into_iter()
+            .filter(|list| list.caldav_account_id == Some(id))
+            .map(|list| list.id)
+            .collect();
+        (account, list_ids)
+    };
+
+    if connection_changed {
+        for list_id in list_ids {
+            state.request_sync(list_id);
+        }
+    }
+
+    Ok(account)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
