@@ -1018,3 +1018,119 @@ async fn start_date_time_and_relative_modes_round_trip() {
     assert!(page.contains("id=\"modal-time\""));
     assert!(page.contains("id=\"time-dial\""));
 }
+
+#[tokio::test]
+async fn custom_recurrence_round_trip_and_render() {
+    let app = test_app();
+
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        "/api/tasks",
+        Some(json!({
+            "list_id": 1,
+            "title": "Custom repeat task",
+            "notes": "",
+            "due_date": "2030-01-10",
+            "due_time": null,
+            "start_date": null,
+            "priority": 0,
+            "completed": false,
+            "recurrence": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=5",
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let task = parse(&body);
+    let id = task["id"].as_i64().unwrap();
+    assert_eq!(
+        task["recurrence"],
+        "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=5"
+    );
+
+    let (_, page) = request(
+        &app,
+        Method::GET,
+        &format!("/?view=list-1&task={id}"),
+        None,
+    )
+    .await;
+    assert!(page.contains("Repeats every 2 weeks on Mon, Wed, occurs 5 times"));
+    assert!(page.contains("id=\"modal-recurrence-custom\""));
+    assert!(page.contains("id=\"recurrence-interval\""));
+    assert!(page.contains("id=\"recurrence-frequency\""));
+    assert!(page.contains("id=\"recurrence-weekdays\""));
+    assert!(page.contains("id=\"recurrence-monthly-option\""));
+    assert!(page.contains("id=\"recurrence-count\""));
+    assert!(page.contains("id=\"recurrence-end-date\""));
+
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/tasks/{id}"),
+        Some(json!({
+            "list_id": 1,
+            "title": "Custom repeat task",
+            "notes": "",
+            "due_date": "2030-01-31",
+            "due_time": null,
+            "start_date": null,
+            "priority": 0,
+            "completed": false,
+            "recurrence": "FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20301231",
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = parse(&body);
+    assert_eq!(task["recurrence"], "FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20301231");
+
+    let (_, page) = request(
+        &app,
+        Method::GET,
+        &format!("/?view=list-1&task={id}"),
+        None,
+    )
+    .await;
+    assert!(page.contains("Repeats monthly on the last day, ends on December 31, 2030"));
+
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/tasks/{id}"),
+        Some(json!({
+            "list_id": 1,
+            "title": "Custom repeat task",
+            "notes": "",
+            "due_date": "2030-01-31",
+            "due_time": null,
+            "start_date": null,
+            "priority": 0,
+            "completed": false,
+            "recurrence": "weekly",
+            "place_id": null,
+            "reminders": [],
+            "tags": [],
+            "subtasks": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(parse(&body)["recurrence"], "weekly");
+    let (_, page) = request(
+        &app,
+        Method::GET,
+        &format!("/?view=list-1&task={id}"),
+        None,
+    )
+    .await;
+    assert!(page.contains("Repeats weekly"));
+}

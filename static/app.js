@@ -307,7 +307,7 @@
     const value = $('#editor-recurrence-value');
     if (!value) return;
     const recurrence = $('#editor-recurrence')?.value || '';
-    value.textContent = RECURRENCE_LABELS[recurrence] || recurrence;
+    value.textContent = formatRecurrenceSummary(recurrence);
     value.classList.toggle('muted', !recurrence);
   }
 
@@ -574,7 +574,7 @@
       target && (target.classList.contains('sort-sheet') || target.classList.contains('date-sheet')),
     );
     backdrop.classList.toggle('sheet-open', isSheet);
-    backdrop.classList.toggle('dialog-open', id === 'modal-time');
+    backdrop.classList.toggle('dialog-open', id === 'modal-time' || id === 'modal-recurrence-custom');
   }
 
   function closeModal() {
@@ -1229,6 +1229,7 @@
     viewYear: new Date().getFullYear(),
     viewMonth: new Date().getMonth(),
     inputMode: false,
+    returnModal: '',
   };
   let timePickerState = {
     hour: 9,
@@ -1354,12 +1355,16 @@
     return button;
   }
 
-  function openDateModal(target) {
+  function openDateModal(target, options = {}) {
     const today = todayStr();
     let selectedDay = '';
     let selectedTime = '';
     let mode = 'none';
-    if (target === 'due') {
+    if (target === 'recurrence_end') {
+      selectedDay = (recurrenceState && recurrenceState.endDate) || addMonthsDate(today, 1);
+      selectedTime = '';
+      mode = 'absolute';
+    } else if (target === 'due') {
       selectedDay = $('#editor-due-date')?.value || '';
       selectedTime = $('#editor-due-time')?.value || '';
       mode = selectedDay ? 'absolute' : 'none';
@@ -1388,6 +1393,7 @@
       viewYear: viewParts.year,
       viewMonth: viewParts.month - 1,
       inputMode: false,
+      returnModal: options.returnModal || '',
     };
     renderDatePicker();
     openModal('modal-date');
@@ -1403,8 +1409,8 @@
     const nextWeek = addDays(today, 7);
     const showNoDate = target === 'due'
       ? !($('#editor-recurrence')?.value || '').trim()
-      : target !== 'reminder';
-    const showNoTime = target !== 'reminder';
+      : target !== 'reminder' && target !== 'recurrence_end';
+    const showNoTime = target !== 'reminder' && target !== 'recurrence_end';
 
     // Date shortcuts
     const dateCol = $('#date-shortcuts');
@@ -1502,48 +1508,51 @@
 
     // Time shortcuts
     const timeCol = $('#time-shortcuts');
+    timeCol.hidden = target === 'recurrence_end';
     timeCol.textContent = '';
-    const quickTimes = [
-      [MORNING_TIME, 'coffee'],
-      [AFTERNOON_TIME, 'wb_sunny'],
-      [EVENING_TIME, 'wb_twilight'],
-      [NIGHT_TIME, 'nights_stay'],
-    ];
-    if (state.selectedTime && !quickTimes.some(([time]) => time === state.selectedTime)) {
+    if (target !== 'recurrence_end') {
+      const quickTimes = [
+        [MORNING_TIME, 'coffee'],
+        [AFTERNOON_TIME, 'wb_sunny'],
+        [EVENING_TIME, 'wb_twilight'],
+        [NIGHT_TIME, 'nights_stay'],
+      ];
+      if (state.selectedTime && !quickTimes.some(([time]) => time === state.selectedTime)) {
+        timeCol.append(makeShortcutButton(
+          'time-shortcut',
+          { shortcut: 'custom', time: state.selectedTime },
+          'schedule',
+          formatClockTime(state.selectedTime),
+          true,
+        ));
+      }
+      for (const [time, icon] of quickTimes) {
+        timeCol.append(makeShortcutButton(
+          'time-shortcut',
+          { shortcut: 'quick', time },
+          icon,
+          formatClockTime(time),
+          state.selectedTime === time,
+        ));
+      }
       timeCol.append(makeShortcutButton(
-        'time-shortcut',
-        { shortcut: 'custom', time: state.selectedTime },
+        'time-open',
+        {},
         'schedule',
-        formatClockTime(state.selectedTime),
-        true,
+        'Pick time',
+        false,
       ));
-    }
-    for (const [time, icon] of quickTimes) {
-      timeCol.append(makeShortcutButton(
-        'time-shortcut',
-        { shortcut: 'quick', time },
-        icon,
-        formatClockTime(time),
-        state.selectedTime === time,
-      ));
-    }
-    timeCol.append(makeShortcutButton(
-      'time-open',
-      {},
-      'schedule',
-      'Pick time',
-      false,
-    ));
-    if (showNoTime) {
-      const noTimeSelected = !state.selectedTime
-        && !(target === 'start' && state.mode === 'due_time');
-      timeCol.append(makeShortcutButton(
-        'time-shortcut',
-        { shortcut: 'none' },
-        'block',
-        'No time',
-        noTimeSelected,
-      ));
+      if (showNoTime) {
+        const noTimeSelected = !state.selectedTime
+          && !(target === 'start' && state.mode === 'due_time');
+        timeCol.append(makeShortcutButton(
+          'time-shortcut',
+          { shortcut: 'none' },
+          'block',
+          'No time',
+          noTimeSelected,
+        ));
+      }
     }
 
     // Calendar
@@ -1700,6 +1709,15 @@
       }
     }
     const date = state.selectedDay;
+    if (state.target === 'recurrence_end') {
+      if (recurrenceState && date) {
+        recurrenceState.endSelection = 1;
+        recurrenceState.endDate = date;
+      }
+      renderCustomRecurrence();
+      openModal('modal-recurrence-custom');
+      return;
+    }
     if (state.target === 'due') {
       setEditorValue('#editor-due-date', date || '');
       setEditorValue('#editor-due-time', date ? state.selectedTime || '' : '');
@@ -1967,18 +1985,249 @@
 
   /* ---------- Recurrence and priority ---------- */
 
-  const RECURRENCE_LABELS = {
-    '': 'Does not repeat',
-    daily: 'Daily',
-    weekly: 'Weekly',
-    monthly: 'Monthly',
-    yearly: 'Yearly',
+  const RECURRENCE_FREQUENCIES = ['MINUTELY', 'HOURLY', 'DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'];
+  const RECURRENCE_DAY_ORDER = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+  const RECURRENCE_DAY_SHORT = {
+    SU: 'Sun', MO: 'Mon', TU: 'Tue', WE: 'Wed', TH: 'Thu', FR: 'Fri', SA: 'Sat',
+  };
+  const RECURRENCE_DAY_LONG = {
+    SU: 'Sunday', MO: 'Monday', TU: 'Tuesday', WE: 'Wednesday',
+    TH: 'Thursday', FR: 'Friday', SA: 'Saturday',
+  };
+  const RECURRENCE_MONTH_NTH = ['first', 'second', 'third', 'fourth', 'fifth'];
+  const RECURRENCE_FREQ_UNITS = {
+    MINUTELY: 'minute',
+    HOURLY: 'hour',
+    DAILY: 'day',
+    WEEKLY: 'week',
+    MONTHLY: 'month',
+    YEARLY: 'year',
+  };
+  const RECURRENCE_FREQ_SINGLE = {
+    MINUTELY: 'minutely',
+    HOURLY: 'hourly',
+    DAILY: 'daily',
+    WEEKLY: 'weekly',
+    MONTHLY: 'monthly',
+    YEARLY: 'yearly',
+  };
+  const RECURRENCE_LEGACY_FREQ = {
+    minutely: 'MINUTELY',
+    hourly: 'HOURLY',
+    daily: 'DAILY',
+    weekly: 'WEEKLY',
+    monthly: 'MONTHLY',
+    yearly: 'YEARLY',
   };
 
+  let recurrenceState = null;
+
+  function addMonthsDate(value, months) {
+    const parts = splitYmd(value);
+    const first = new Date(Date.UTC(parts.year, parts.month - 1 + months, 1));
+    const year = first.getUTCFullYear();
+    const month = first.getUTCMonth();
+    const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    const day = Math.min(parts.day, lastDay);
+    return `${year}-${pad2(month + 1)}-${pad2(day)}`;
+  }
+
+  function parseRecurrence(value) {
+    const trimmed = String(value || '').trim();
+    if (!trimmed) return null;
+    if (!trimmed.includes('=')) {
+      const freq = RECURRENCE_LEGACY_FREQ[trimmed.toLowerCase()];
+      if (!freq) return null;
+      return {
+        freq,
+        interval: 1,
+        count: null,
+        until: null,
+        byDay: [],
+        byMonthDay: [],
+        extra: [],
+      };
+    }
+    const body = trimmed.replace(/^RRULE:/i, '');
+    const result = {
+      freq: null,
+      interval: 1,
+      count: null,
+      until: null,
+      byDay: [],
+      byMonthDay: [],
+      extra: [],
+    };
+    for (const part of body.split(';')) {
+      const trimmedPart = part.trim();
+      if (!trimmedPart) continue;
+      const separator = trimmedPart.indexOf('=');
+      if (separator <= 0) continue;
+      const key = trimmedPart.slice(0, separator).trim().toUpperCase();
+      const rawValue = trimmedPart.slice(separator + 1).trim();
+      const valueUpper = rawValue.toUpperCase();
+      if (key === 'FREQ') {
+        if (RECURRENCE_FREQUENCIES.includes(valueUpper)) result.freq = valueUpper;
+      } else if (key === 'INTERVAL') {
+        const parsed = parseInt(rawValue, 10);
+        if (Number.isFinite(parsed) && parsed > 0) result.interval = parsed;
+      } else if (key === 'COUNT') {
+        const parsed = parseInt(rawValue, 10);
+        if (Number.isFinite(parsed) && parsed > 0) result.count = parsed;
+      } else if (key === 'UNTIL') {
+        if (valueUpper) result.until = valueUpper;
+      } else if (key === 'BYDAY') {
+        result.byDay = rawValue.split(',').map((token) => {
+          const match = token.trim().toUpperCase().match(/^([+-]?\d*)(SU|MO|TU|WE|TH|FR|SA)$/);
+          if (!match) return null;
+          const offset = match[1] ? parseInt(match[1], 10) : 0;
+          if (!Number.isFinite(offset)) return null;
+          return { day: match[2], offset };
+        }).filter(Boolean);
+      } else if (key === 'BYMONTHDAY') {
+        result.byMonthDay = rawValue
+          .split(',')
+          .map((token) => parseInt(token.trim(), 10))
+          .filter((number) => Number.isFinite(number));
+      } else if (key !== 'RSCALE' && key !== 'SKIP') {
+        result.extra.push([key, valueUpper]);
+      }
+    }
+    if (!result.freq) return null;
+    return result;
+  }
+
+  function isCustomRecurrence(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return false;
+    const recur = parseRecurrence(raw);
+    if (!recur) return false;
+    return (
+      ((recur.freq === 'WEEKLY' || recur.freq === 'MONTHLY') && recur.byDay.length > 0)
+      || (recur.freq === 'MONTHLY' && recur.byMonthDay.length > 0)
+      || recur.freq === 'HOURLY'
+      || recur.freq === 'MINUTELY'
+      || recur.until != null
+      || recur.interval > 1
+      || (recur.count || 0) > 0
+    );
+  }
+
+  function formatRecurrenceUntil(value) {
+    const datePart = String(value || '').split('T')[0];
+    if (!/^\d{8}$/.test(datePart)) return '';
+    const year = Number(datePart.slice(0, 4));
+    const month = Number(datePart.slice(4, 6));
+    const day = Number(datePart.slice(6, 8));
+    if (!month || month < 1 || month > 12) return '';
+    const base = `${LONG_MONTHS[month - 1]} ${day}`;
+    const todayYear = Number(splitYmd(todayStr()).year);
+    return year === todayYear ? base : `${base}, ${year}`;
+  }
+
+  function formatRecurrenceSummary(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return 'Does not repeat';
+    const recur = parseRecurrence(raw);
+    if (!recur) return raw;
+    const interval = Math.max(1, recur.interval || 1);
+    const count = recur.count || 0;
+    const until = recur.until ? formatRecurrenceUntil(recur.until) : '';
+    const lastDayOfMonth = recur.freq === 'MONTHLY'
+      && recur.byDay.length === 0
+      && recur.byMonthDay.length === 1
+      && recur.byMonthDay[0] === -1;
+    const hasDayString = (
+      (recur.freq === 'WEEKLY' || recur.freq === 'MONTHLY') && recur.byDay.length > 0
+    ) || lastDayOfMonth;
+    let dayString = '';
+    if (hasDayString) {
+      if (lastDayOfMonth) {
+        dayString = 'the last day';
+      } else if (recur.freq === 'WEEKLY') {
+        dayString = recur.byDay.map((day) => RECURRENCE_DAY_SHORT[day.day]).join(', ');
+      } else if (recur.freq === 'MONTHLY' && recur.byDay.length > 0) {
+        const first = recur.byDay[0];
+        const nth = first.offset === -1
+          ? 'last'
+          : RECURRENCE_MONTH_NTH[first.offset - 1];
+        if (nth) dayString = `every ${nth} ${RECURRENCE_DAY_LONG[first.day]}`;
+      }
+    }
+    const times = count === 1 ? 'time' : 'times';
+    const frequencyLabel = interval <= 1
+      ? RECURRENCE_FREQ_SINGLE[recur.freq]
+      : `${interval} ${RECURRENCE_FREQ_UNITS[recur.freq]}s`;
+    const prefix = interval <= 1
+      ? `Repeats ${frequencyLabel}`
+      : `Repeats every ${frequencyLabel}`;
+    if (dayString) {
+      if (count > 0) return `${prefix} on ${dayString}, occurs ${count} ${times}`;
+      if (until) return `${prefix} on ${dayString}, ends on ${until}`;
+      return `${prefix} on ${dayString}`;
+    }
+    if (count > 0) return `${prefix}, occurs ${count} ${times}`;
+    if (until) return `${prefix}, ends on ${until}`;
+    return prefix;
+  }
+
+  function serializeRecurrence(state) {
+    const parts = [`FREQ=${state.freq}`];
+    if (state.endSelection === 1) {
+      parts.push(`UNTIL=${String(state.endDate || '').replace(/-/g, '')}`);
+    }
+    if (state.endSelection === 2) {
+      parts.push(`COUNT=${Math.max(1, state.endCount || 1)}`);
+    }
+    if (state.interval > 1) {
+      parts.push(`INTERVAL=${state.interval}`);
+    }
+    if (state.freq === 'MONTHLY' && state.monthSelection === 3) {
+      parts.push('BYMONTHDAY=-1');
+    }
+    let byDay = [];
+    if (state.freq === 'WEEKLY') {
+      byDay = RECURRENCE_DAY_ORDER
+        .filter((day) => state.selectedDays.includes(day))
+        .map((day) => ({ day, offset: 0 }));
+    } else if (state.freq === 'MONTHLY') {
+      if (state.monthSelection === 1) {
+        byDay = [{ day: state.monthDayOfWeek, offset: state.nthWeek }];
+      } else if (state.monthSelection === 2) {
+        byDay = [{ day: state.monthDayOfWeek, offset: -1 }];
+      }
+    }
+    if (byDay.length > 0) {
+      parts.push(`BYDAY=${byDay.map((day) => `${day.offset === 0 ? '' : day.offset}${day.day}`).join(',')}`);
+    }
+    for (const [key, value] of state.extra || []) {
+      parts.push(`${key}=${value}`);
+    }
+    return parts.join(';');
+  }
+
   function openRecurrenceModal() {
-    const value = $('#editor-recurrence')?.value || '';
+    const raw = $('#editor-recurrence')?.value || '';
+    const parsed = parseRecurrence(raw);
+    const custom = isCustomRecurrence(raw);
+    const simpleFrequency = parsed && !custom ? parsed.freq : null;
     $all('#recurrence-options .option-row').forEach((row) => {
-      row.classList.toggle('selected', (row.dataset.value || '') === value);
+      if (row.id === 'recurrence-custom-option') {
+        row.hidden = !custom;
+        row.classList.toggle('selected', custom);
+        const label = $('#recurrence-custom-label');
+        if (label) label.textContent = custom ? formatRecurrenceSummary(raw) : '';
+        return;
+      }
+      if (row.id === 'recurrence-custom-open') {
+        row.classList.remove('selected');
+        return;
+      }
+      const value = row.dataset.value || '';
+      const selected = value === ''
+        ? !raw
+        : (simpleFrequency === RECURRENCE_LEGACY_FREQ[value]);
+      row.classList.toggle('selected', selected);
     });
     openModal('modal-recurrence');
   }
@@ -1986,6 +2235,174 @@
   function setRecurrence(value) {
     setEditorValue('#editor-recurrence', value || '');
     refreshEditorRecurrenceDisplay();
+    closeModal();
+  }
+
+  function recurrenceDueInfo(dueDate) {
+    const parts = splitYmd(dueDate);
+    const date = new Date(parts.year, parts.month - 1, parts.day);
+    const dayOfWeek = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][date.getDay()];
+    const dayOfMonth = parts.day;
+    const daysInMonth = new Date(parts.year, parts.month, 0).getDate();
+    return {
+      dayOfWeek,
+      dayOfMonth,
+      nthWeek: Math.min(5, Math.ceil(dayOfMonth / 7)),
+      lastWeekDayOfMonth: dayOfMonth + 7 > daysInMonth,
+      isLastDayOfMonth: dayOfMonth === daysInMonth,
+    };
+  }
+
+  function openCustomRecurrence() {
+    const raw = $('#editor-recurrence')?.value || '';
+    const parsed = parseRecurrence(raw) || {
+      freq: 'WEEKLY',
+      interval: 1,
+      count: null,
+      until: null,
+      byDay: [],
+      byMonthDay: [],
+      extra: [],
+    };
+    const dueDate = $('#editor-due-date')?.value || todayStr();
+    const due = recurrenceDueInfo(dueDate);
+    const openedWithLastDay = parsed.freq === 'MONTHLY'
+      && parsed.byDay.length === 0
+      && parsed.byMonthDay.length === 1
+      && parsed.byMonthDay[0] === -1;
+    const firstByDay = parsed.byDay[0];
+    let monthSelection = 0;
+    if (openedWithLastDay) {
+      monthSelection = 3;
+    } else if (parsed.freq === 'MONTHLY' && firstByDay) {
+      monthSelection = firstByDay.offset === -1 ? 2 : 1;
+    }
+    const untilDate = parsed.until ? (() => {
+      const datePart = parsed.until.split('T')[0];
+      if (!/^\d{8}$/.test(datePart)) return '';
+      return `${datePart.slice(0, 4)}-${datePart.slice(4, 6)}-${datePart.slice(6, 8)}`;
+    })() : '';
+    recurrenceState = {
+      freq: parsed.freq || 'WEEKLY',
+      interval: parsed.interval || 1,
+      selectedDays: parsed.freq === 'WEEKLY' ? parsed.byDay.map((day) => day.day) : [],
+      extra: parsed.extra || [],
+      dueDayOfMonth: due.dayOfMonth,
+      monthDayOfWeek: due.dayOfWeek,
+      nthWeek: due.nthWeek,
+      showLastWeek: due.lastWeekDayOfMonth || (firstByDay && firstByDay.offset === -1),
+      showLastDay: due.isLastDayOfMonth || openedWithLastDay,
+      monthSelection,
+      endSelection: parsed.until ? 1 : (parsed.count ? 2 : 0),
+      endDate: untilDate || addMonthsDate(dueDate, 1),
+      endCount: parsed.count || 1,
+    };
+    renderCustomRecurrence();
+    openModal('modal-recurrence-custom');
+  }
+
+  function updateRecurrenceFrequencyLabels() {
+    if (!recurrenceState) return;
+    const select = $('#recurrence-frequency');
+    if (!select) return;
+    for (const option of Array.from(select.options)) {
+      const unit = RECURRENCE_FREQ_UNITS[option.value] || 'day';
+      const interval = recurrenceState.interval;
+      option.textContent = `${interval} ${unit}${interval === 1 ? '' : 's'}`;
+    }
+    select.value = recurrenceState.freq;
+  }
+
+  function updateRecurrenceOccurrenceLabel() {
+    if (!recurrenceState) return;
+    const label = $('#recurrence-occurrence-label');
+    if (label) label.textContent = recurrenceState.endCount === 1 ? 'occurrence' : 'occurrences';
+  }
+
+  function updateRecurrenceEndSelectionUI() {
+    if (!recurrenceState) return;
+    const state = recurrenceState;
+    $all('.recurrence-radio-row').forEach((row) => {
+      row.classList.toggle('selected', Number(row.dataset.endRow) === state.endSelection);
+    });
+    const endDate = $('#recurrence-end-date');
+    if (endDate) {
+      endDate.textContent = customDateLabelLong(state.endDate);
+      endDate.classList.toggle('active', state.endSelection === 1);
+    }
+  }
+
+  function renderCustomRecurrence() {
+    if (!recurrenceState) return;
+    const state = recurrenceState;
+    const intervalInput = $('#recurrence-interval');
+    if (intervalInput) intervalInput.value = String(state.interval);
+    updateRecurrenceFrequencyLabels();
+    const weekly = $('#recurrence-weekly-section');
+    if (weekly) weekly.hidden = state.freq !== 'WEEKLY';
+    $all('.recurrence-weekday').forEach((button) => {
+      const selected = state.selectedDays.includes(button.dataset.day);
+      button.classList.toggle('selected', selected);
+      button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    });
+    const monthly = $('#recurrence-monthly-section');
+    if (monthly) monthly.hidden = state.freq !== 'MONTHLY';
+    const monthlySelect = $('#recurrence-monthly-option');
+    if (monthlySelect) {
+      monthlySelect.textContent = '';
+      const nth = RECURRENCE_MONTH_NTH[Math.max(0, Math.min(4, state.nthWeek - 1))] || 'fifth';
+      const longWeekday = RECURRENCE_DAY_LONG[state.monthDayOfWeek] || '';
+      const options = [
+        [0, `Monthly on day ${state.dueDayOfMonth}`],
+        [1, `Monthly on the ${nth} ${longWeekday}`],
+      ];
+      if (state.showLastWeek || state.monthSelection === 2) {
+        options.push([2, `Monthly on the last ${longWeekday}`]);
+      }
+      if (state.showLastDay || state.monthSelection === 3) {
+        options.push([3, 'Monthly on the last day']);
+      }
+      for (const [value, label] of options) {
+        const option = document.createElement('option');
+        option.value = String(value);
+        option.textContent = label;
+        monthlySelect.append(option);
+      }
+      monthlySelect.value = String(state.monthSelection);
+    }
+    updateRecurrenceEndSelectionUI();
+    const countInput = $('#recurrence-count');
+    if (countInput) countInput.value = String(state.endCount);
+    updateRecurrenceOccurrenceLabel();
+  }
+
+  function saveCustomRecurrence() {
+    if (!recurrenceState) return;
+    const intervalInput = $('#recurrence-interval');
+    const parsedInterval = parseInt(intervalInput?.value || '1', 10);
+    recurrenceState.interval = Number.isFinite(parsedInterval)
+      ? Math.max(1, Math.min(999, parsedInterval))
+      : 1;
+    const countInput = $('#recurrence-count');
+    const parsedCount = parseInt(countInput?.value || '1', 10);
+    recurrenceState.endCount = Number.isFinite(parsedCount)
+      ? Math.max(1, Math.min(999, parsedCount))
+      : 1;
+    setRecurrenceValue(serializeRecurrence(recurrenceState));
+    closeModal();
+  }
+
+  function setRecurrenceValue(value) {
+    setEditorValue('#editor-recurrence', value || '');
+    refreshEditorRecurrenceDisplay();
+  }
+
+  function cancelDateModal() {
+    if (datePickerState.target === 'recurrence_end') {
+      renderCustomRecurrence();
+      openModal('modal-recurrence-custom');
+      return;
+    }
     closeModal();
   }
 
@@ -2761,6 +3178,44 @@
       case 'set-recurrence':
         setRecurrence(element.dataset.value || '');
         return true;
+      case 'keep-recurrence':
+        closeModal();
+        return true;
+      case 'open-custom-recurrence':
+        openCustomRecurrence();
+        return true;
+      case 'close-custom-recurrence':
+        openRecurrenceModal();
+        return true;
+      case 'recurrence-toggle-day': {
+        if (!recurrenceState) return true;
+        const day = element.dataset.day || '';
+        if (day) {
+          if (recurrenceState.selectedDays.includes(day)) {
+            recurrenceState.selectedDays = recurrenceState.selectedDays.filter((item) => item !== day);
+          } else {
+            recurrenceState.selectedDays = [...recurrenceState.selectedDays, day];
+          }
+        }
+        renderCustomRecurrence();
+        return true;
+      }
+      case 'recurrence-end-type':
+        if (recurrenceState) {
+          recurrenceState.endSelection = Number(element.dataset.end || 0);
+          updateRecurrenceEndSelectionUI();
+        }
+        return true;
+      case 'open-recurrence-end-picker':
+        if (recurrenceState) recurrenceState.endSelection = 1;
+        openDateModal('recurrence_end', { returnModal: 'modal-recurrence-custom' });
+        return true;
+      case 'save-custom-recurrence':
+        saveCustomRecurrence();
+        return true;
+      case 'date-cancel':
+        cancelDateModal();
+        return true;
       case 'set-priority':
         setPriority(element.dataset.value || '0');
         return true;
@@ -2918,6 +3373,16 @@
       renderListPicker(target.value);
     } else if (target.matches && target.matches('#subtasks-list .subtask-input')) {
       syncEditorSubtasksToMainView();
+    } else if (target.id === 'recurrence-interval' && recurrenceState) {
+      const parsed = parseInt(target.value || '1', 10);
+      recurrenceState.interval = Number.isFinite(parsed) ? Math.max(1, Math.min(999, parsed)) : 1;
+      updateRecurrenceFrequencyLabels();
+    } else if (target.id === 'recurrence-count' && recurrenceState) {
+      const parsed = parseInt(target.value || '1', 10);
+      recurrenceState.endCount = Number.isFinite(parsed) ? Math.max(1, Math.min(999, parsed)) : 1;
+      recurrenceState.endSelection = 2;
+      updateRecurrenceEndSelectionUI();
+      updateRecurrenceOccurrenceLabel();
     }
   });
 
@@ -2935,6 +3400,38 @@
     if (target.id === 'time-picker-input') {
       applyTimePickerInput();
       renderTimePicker();
+      return;
+    }
+    if (target.id === 'recurrence-frequency') {
+      if (recurrenceState) {
+        recurrenceState.freq = target.value || 'WEEKLY';
+        renderCustomRecurrence();
+      }
+      return;
+    }
+    if (target.id === 'recurrence-monthly-option') {
+      if (recurrenceState) {
+        recurrenceState.monthSelection = Number(target.value || 0);
+        renderCustomRecurrence();
+      }
+      return;
+    }
+    if (target.id === 'recurrence-interval') {
+      if (recurrenceState) {
+        const parsed = parseInt(target.value || '1', 10);
+        recurrenceState.interval = Number.isFinite(parsed) ? Math.max(1, Math.min(999, parsed)) : 1;
+        target.value = String(recurrenceState.interval);
+        updateRecurrenceFrequencyLabels();
+      }
+      return;
+    }
+    if (target.id === 'recurrence-count') {
+      if (recurrenceState) {
+        const parsed = parseInt(target.value || '1', 10);
+        recurrenceState.endCount = Number.isFinite(parsed) ? Math.max(1, Math.min(999, parsed)) : 1;
+        target.value = String(recurrenceState.endCount);
+        updateRecurrenceOccurrenceLabel();
+      }
       return;
     }
     if (target.matches('[data-account-interval]')) {
@@ -2957,6 +3454,13 @@
       saveSettings();
       applyClientSettings();
     }
+  });
+
+  document.addEventListener('focusin', (event) => {
+    const target = event.target;
+    if (!target || target.id !== 'recurrence-count' || !recurrenceState) return;
+    recurrenceState.endSelection = 2;
+    updateRecurrenceEndSelectionUI();
   });
 
   document.addEventListener('keydown', (event) => {

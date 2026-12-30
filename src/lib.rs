@@ -15,6 +15,7 @@ pub mod caldav;
 pub mod db;
 pub mod ical;
 pub mod models;
+pub mod recurrence;
 pub mod render;
 pub mod sync;
 pub mod view;

@@ -155,29 +155,11 @@ fn priority_to_ical(priority: i64) -> i64 {
 }
 
 fn recurrence_from_rrule(value: &str) -> Option<String> {
-    for part in value.split(';') {
-        let (key, val) = part.split_once('=')?;
-        if key.trim().eq_ignore_ascii_case("FREQ") {
-            return match val.trim().to_uppercase().as_str() {
-                "DAILY" => Some("daily".into()),
-                "WEEKLY" => Some("weekly".into()),
-                "MONTHLY" => Some("monthly".into()),
-                "YEARLY" => Some("yearly".into()),
-                _ => None,
-            };
-        }
-    }
-    None
+    crate::recurrence::from_calendar_rrule(value)
 }
 
-fn recurrence_to_rrule(recurrence: &str) -> Option<&'static str> {
-    match recurrence {
-        "daily" => Some("RRULE:FREQ=DAILY"),
-        "weekly" => Some("RRULE:FREQ=WEEKLY"),
-        "monthly" => Some("RRULE:FREQ=MONTHLY"),
-        "yearly" => Some("RRULE:FREQ=YEARLY"),
-        _ => None,
-    }
+fn recurrence_to_rrule(recurrence: &str) -> Option<String> {
+    crate::recurrence::to_calendar_rrule(recurrence)
 }
 
 pub fn parse_vtodo(ics: &str) -> Option<ParsedTodo> {
@@ -411,7 +393,7 @@ pub fn build_vtodo(
         lines.push("PERCENT-COMPLETE:0".into());
     }
     if let Some(recurrence) = task.recurrence.as_deref().and_then(recurrence_to_rrule) {
-        lines.push(recurrence.into());
+        lines.push(recurrence);
     }
     if let Some(parent_uid) = parent_uid.filter(|v| !v.is_empty()) {
         lines.push(format!(
@@ -544,6 +526,19 @@ mod tests {
         assert_eq!(parsed.tags, vec!["Home", "Errands"]);
         assert_eq!(parsed.place.as_deref(), Some("Whole Foods Market"));
         assert!(!parsed.completed);
+    }
+
+    #[test]
+    fn round_trips_custom_recurrence() {
+        let mut task = sample_task();
+        task.recurrence = Some("FREQ=WEEKLY;UNTIL=20301231;INTERVAL=2;BYDAY=MO,WE".into());
+        let ics = build_vtodo(&task, "uid-custom@tasks-rs", None, &[], None);
+        assert!(ics.contains("RRULE:FREQ=WEEKLY;UNTIL=20301231;INTERVAL=2;BYDAY=MO,WE"));
+        let parsed = parse_vtodo(&ics).expect("round trip");
+        assert_eq!(
+            parsed.recurrence.as_deref(),
+            Some("FREQ=WEEKLY;UNTIL=20301231;INTERVAL=2;BYDAY=MO,WE")
+        );
     }
 
     #[test]

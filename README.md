@@ -61,6 +61,13 @@ with the sample data.
 - Editor pane for title, list, start date, due date, reminders, repeat rule,
   tags, priority, description and editable subtasks. Subtask additions, edits,
   completion toggles and removals preview in the main list immediately.
+- Custom recurrence dialog modeled on the mobile app: repeat interval and
+  frequency (minutes through years), weekday selection for weekly rules,
+  monthly day/nth-weekday/last-day selection, and end conditions (never, on a
+  date, or after a number of occurrences). Rules are stored and synced as
+  iCalendar RRULEs alongside the simple daily/weekly/monthly/yearly shortcuts,
+  and the editor shows a human-readable summary such as "Repeats every 2 weeks
+  on Mon, Wed, occurs 5 times".
 - Start date and due date bottom sheets modeled on the mobile app: calendar
   month navigation, date shortcuts (Today, Tomorrow, Next weekday, Due date,
   Due time, Day before due, Week before due, No date), time shortcuts (Morning,

@@ -1367,7 +1367,7 @@ fn render_modals(data: &PageData) -> Markup {
                         (sym("keyboard", false))
                     }
                     div class="date-footer-spacer" {}
-                    button type="button" class="btn-text" data-close-modal { "Cancel" }
+                    button type="button" class="btn-text" data-action="date-cancel" { "Cancel" }
                     button type="button" class="btn-text" data-action="date-apply" { "OK" }
                 }
             }
@@ -1434,21 +1434,106 @@ fn render_modals(data: &PageData) -> Markup {
                 }
             }
 
-            div class="modal-card" id="modal-recurrence" hidden {
+            div class="modal-card recurrence-sheet" id="modal-recurrence" hidden {
                 div class="modal-header" {
                     h2 { "Repeat" }
                     button type="button" class="icon-btn" data-close-modal aria-label="Close" { (sym("close", false)) }
                 }
                 div class="modal-body" {
                     div class="option-list" id="recurrence-options" {
-                        @for (value, label) in [("", "Does not repeat"), ("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly"), ("yearly", "Yearly")] {
+                        button type="button" class="option-row" id="recurrence-custom-option" data-action="keep-recurrence" hidden {
+                            (sym("repeat", false))
+                            span class="option-label" id="recurrence-custom-label" {}
+                            span class="material-symbols-outlined option-check" aria-hidden="true" { "check" }
+                        }
+                        @for (value, label) in [("", "Does not repeat"), ("daily", "Every day"), ("weekly", "Every week"), ("monthly", "Every month"), ("yearly", "Every year")] {
                             button type="button" class="option-row" data-action="set-recurrence" data-value=(value) {
                                 (sym("repeat", false))
                                 span class="option-label" { (label) }
                                 span class="material-symbols-outlined option-check" aria-hidden="true" { "check" }
                             }
                         }
+                        button type="button" class="option-row" id="recurrence-custom-open" data-action="open-custom-recurrence" {
+                            (sym("repeat", false))
+                            span class="option-label" { "Custom…" }
+                            span class="material-symbols-outlined option-check" aria-hidden="true" { "check" }
+                        }
                     }
+                }
+            }
+
+            div class="modal-card recurrence-custom-card" id="modal-recurrence-custom" hidden {
+                div class="modal-header recurrence-custom-header" {
+                    button type="button" class="icon-btn" data-action="close-custom-recurrence" aria-label="Back" {
+                        (sym("arrow_back", false))
+                    }
+                    h2 { "Custom recurrence" }
+                }
+                div class="modal-body recurrence-custom-body" {
+                    div class="repeat-section-label" { "Repeats every" }
+                    div class="repeat-interval-row" {
+                        input type="number" id="recurrence-interval" class="text-input recurrence-interval-input" min="1" value="1" inputmode="numeric" aria-label="Repeat interval";
+                        select id="recurrence-frequency" class="text-input recurrence-frequency-select" aria-label="Repeat frequency" {
+                            option value="MINUTELY" { "minutes" }
+                            option value="HOURLY" { "hours" }
+                            option value="DAILY" { "days" }
+                            option value="WEEKLY" selected { "weeks" }
+                            option value="MONTHLY" { "months" }
+                            option value="YEARLY" { "years" }
+                        }
+                    }
+                    div id="recurrence-weekly-section" hidden {
+                        div class="repeat-divider" {}
+                        div class="repeat-section-label" { "Repeats on" }
+                        div class="recurrence-weekdays" id="recurrence-weekdays" {
+                            @for (code, narrow, name) in [
+                                ("SU", "S", "Sunday"),
+                                ("MO", "M", "Monday"),
+                                ("TU", "T", "Tuesday"),
+                                ("WE", "W", "Wednesday"),
+                                ("TH", "T", "Thursday"),
+                                ("FR", "F", "Friday"),
+                                ("SA", "S", "Saturday")
+                            ] {
+                                button type="button" class="recurrence-weekday" data-action="recurrence-toggle-day" data-day=(code) aria-label=(name) title=(name) { (narrow) }
+                            }
+                        }
+                    }
+                    div id="recurrence-monthly-section" hidden {
+                        div class="repeat-divider" {}
+                        select id="recurrence-monthly-option" class="text-input recurrence-monthly-select" aria-label="Monthly repeat" {}
+                    }
+                    div class="repeat-divider" {}
+                    div class="repeat-section-label" { "Ends" }
+                    div class="recurrence-ends" {
+                        div class="recurrence-radio-row" data-end-row="0" {
+                            button type="button" class="recurrence-radio-button" data-action="recurrence-end-type" data-end="0" {
+                                span class="sort-radio" aria-hidden="true" {}
+                                span { "Never" }
+                            }
+                        }
+                        div class="repeat-radio-divider" {}
+                        div class="recurrence-radio-row" data-end-row="1" {
+                            button type="button" class="recurrence-radio-button" data-action="recurrence-end-type" data-end="1" {
+                                span class="sort-radio" aria-hidden="true" {}
+                                span { "On" }
+                            }
+                            button type="button" class="recurrence-date-button" id="recurrence-end-date" data-action="open-recurrence-end-picker" {}
+                        }
+                        div class="repeat-radio-divider" {}
+                        div class="recurrence-radio-row" data-end-row="2" {
+                            button type="button" class="recurrence-radio-button" data-action="recurrence-end-type" data-end="2" {
+                                span class="sort-radio" aria-hidden="true" {}
+                                span { "After" }
+                            }
+                            input type="number" id="recurrence-count" class="text-input recurrence-count-input" min="1" value="1" inputmode="numeric" aria-label="Number of occurrences";
+                            span class="recurrence-occurrence-label" id="recurrence-occurrence-label" { "occurrence" }
+                        }
+                    }
+                }
+                div class="modal-footer recurrence-custom-footer" {
+                    button type="button" class="btn-text" data-action="close-custom-recurrence" { "Cancel" }
+                    button type="button" class="btn-text" data-action="save-custom-recurrence" { "OK" }
                 }
             }
 

@@ -314,14 +314,7 @@ pub fn is_recurring(task: &Task) -> bool {
 }
 
 pub fn recurrence_display(recurrence: Option<&str>) -> String {
-    match recurrence {
-        Some("daily") => "Daily".into(),
-        Some("weekly") => "Weekly".into(),
-        Some("monthly") => "Monthly".into(),
-        Some("yearly") => "Yearly".into(),
-        Some(other) if !other.is_empty() => other.to_string(),
-        _ => "Does not repeat".into(),
-    }
+    crate::recurrence::display(recurrence)
 }
 
 pub fn reminder_display(value: &str, today: NaiveDate) -> String {
