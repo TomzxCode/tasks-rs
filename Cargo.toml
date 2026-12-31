@@ -2,8 +2,12 @@
 name = "tasks-rs"
 version = "0.2.0"
 edition = "2021"
-description = "A Rust web UI port of the Tasks.org frontend"
+description = "A local web and desktop port of the Tasks.org frontend"
 license = "GPL-3.0-only"
+
+[features]
+default = []
+desktop = ["dep:tauri"]
 
 [dependencies]
 axum = "0.8"
@@ -16,7 +20,11 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tauri = { version = "2", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

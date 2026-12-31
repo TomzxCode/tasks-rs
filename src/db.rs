@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use chrono::{Duration, Local, NaiveDate};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -87,8 +88,9 @@ CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(due_date);
 "#;
 
-pub fn open(path: &str) -> rusqlite::Result<Connection> {
-    let conn = if path == ":memory:" {
+pub fn open(path: impl AsRef<Path>) -> rusqlite::Result<Connection> {
+    let path = path.as_ref();
+    let conn = if path == Path::new(":memory:") {
         Connection::open_in_memory()?
     } else {
         Connection::open(path)?

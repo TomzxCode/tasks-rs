@@ -13,6 +13,8 @@ use rusqlite::Connection;
 pub mod api;
 pub mod caldav;
 pub mod db;
+#[cfg(feature = "desktop")]
+pub mod desktop;
 pub mod ical;
 pub mod models;
 pub mod recurrence;

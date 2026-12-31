@@ -1,15 +1,16 @@
-# Tasks web UI in Rust
+# Tasks in Rust
 
-A local web UI that reproduces the Tasks.org frontend from
-[`tasks/tasks`](https://github.com/tasks/tasks). The interface follows the Compose
-Multiplatform app: a navigation drawer with filters, tags, places and lists, a
-task list with due date groups, and a card based task editor with a floating
-action bar. The visual style uses the Tasks default blue seed, Material 3
-colors, Material Symbols icons and Roboto.
+A local web and desktop task manager that reproduces the Tasks.org frontend
+from [`tasks/tasks`](https://github.com/tasks/tasks). The interface follows the
+Compose Multiplatform app: a navigation drawer with filters, tags, places and
+lists, a task list with due date groups, and a card based task editor with a
+floating action bar. The visual style uses the Tasks default blue seed,
+Material 3 colors, Material Symbols icons and Roboto.
 
 The application is built with Rust: Axum serves the routes, Maud renders the
 HTML, and rusqlite stores tasks in SQLite. A small amount of vanilla JavaScript
-handles navigation swaps, dialogs and editor state.
+handles navigation swaps, dialogs and editor state. With the `desktop` feature,
+the same server and interface open in a native Tauri window.
 
 ## Screenshots
 
@@ -21,13 +22,14 @@ handles navigation swaps, dialogs and editor state.
 
 ![Mobile layout](docs/screenshots/tasks-rs-mobile.png)
 
-## Run
+## Run the web app
 
 ```bash
 cargo run
 ```
 
-Open <http://localhost:3000>.
+Open <http://localhost:3000>. Run `cargo run -- --help` for the command line
+options; `--port` and `--db` override `PORT` and `TASKS_DB`.
 
 Environment variables:
 
@@ -41,6 +43,27 @@ Environment variables:
 The first run seeds sample lists, tags, places and tasks that match the
 screenshots in the upstream repository. Delete the database file to start over
 with the sample data.
+
+## Run the desktop app
+
+```bash
+cargo run --features desktop
+```
+
+The desktop build embeds a Tauri 2 webview. It starts the local server on
+`127.0.0.1:38473` and loads that address in a native window, so the web UI,
+API, CalDAV sync and SQLite database are the same as the web build. The fixed
+port keeps the webview origin stable between launches, so preferences stored
+in `localStorage` persist. Pass `--web` to a desktop build to run it as a
+server-only web app. Set `TASKS_DESKTOP_PORT` to change the desktop port; if
+that port is already in use, the window uses an ephemeral port for that launch
+and preferences are not kept for it.
+
+On Debian and Ubuntu, the desktop build needs:
+
+```bash
+sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+```
 
 ## Features
 
@@ -87,6 +110,9 @@ with the sample data.
   worker that caches the app shell and shows an offline page when the server
   cannot be reached. Install it from the browser address bar or app menu on
   localhost or HTTPS.
+- Native desktop window with Tauri 2 (`--features desktop`) that shares the
+  server, database, assets and CalDAV sync with the web app, so the app can be
+  used without a browser.
 - App settings screen with Look and feel, Task defaults, Task list options,
   Task edit screen, Date and time, Navigation drawer, Synchronization,
   Backups, Advanced and About.
@@ -163,9 +189,13 @@ Sort settings, CalDAV accounts and tasks live in SQLite.
 
 ## Layout
 
-- `src/main.rs` starts the server and reads `PORT` and `TASKS_DB`.
+- `src/main.rs` parses command line options and starts the web server or the
+  desktop shell.
 - `src/lib.rs` builds the Axum router and serves embedded CSS, JavaScript and
   font files.
+- `src/desktop.rs` opens the Tauri window around the local server (behind the
+  `desktop` feature). `tauri.conf.json` configures the app identity, window
+  bundle and icons under `static/icons/tauri`.
 - `src/render.rs` renders the page, drawer, task list, editor and dialogs with
   Maud.
 - `src/view.rs` contains views, counts, sorting, grouping and date formatting.
