@@ -60,10 +60,19 @@ impl AppState {
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/manifest.webmanifest", get(manifest))
+        .route("/sw.js", get(service_worker))
+        .route("/offline.html", get(offline))
         .route("/static/app.css", get(styles))
         .route("/static/app.js", get(scripts))
         .route("/static/fonts/material-symbols-outlined.woff2", get(material_font))
         .route("/static/fonts/roboto-latin.woff2", get(roboto_font))
+        .route("/static/icons/icon.svg", get(icon_svg))
+        .route("/static/icons/icon-192.png", get(icon_192))
+        .route("/static/icons/icon-512.png", get(icon_512))
+        .route("/static/icons/maskable-192.png", get(maskable_192))
+        .route("/static/icons/maskable-512.png", get(maskable_512))
+        .route("/static/icons/apple-touch-icon.png", get(apple_touch_icon))
         .nest("/api", api::api_router())
         .with_state(state)
 }
@@ -87,15 +96,32 @@ async fn index(State(state): State<AppState>, Query(query): Query<PageQuery>) ->
 
 const APP_CSS: &str = include_str!("../static/app.css");
 const APP_JS: &str = include_str!("../static/app.js");
+const MANIFEST: &str = include_str!("../static/manifest.webmanifest");
+const SERVICE_WORKER: &str = include_str!("../static/sw.js");
+const OFFLINE_HTML: &str = include_str!("../static/offline.html");
 const MATERIAL_FONT: &[u8] = include_bytes!("../static/fonts/material-symbols-outlined.woff2");
 const ROBOTO_FONT: &[u8] = include_bytes!("../static/fonts/roboto-latin.woff2");
+const ICON_SVG: &str = include_str!("../static/icons/icon.svg");
+const ICON_192: &[u8] = include_bytes!("../static/icons/icon-192.png");
+const ICON_512: &[u8] = include_bytes!("../static/icons/icon-512.png");
+const MASKABLE_192: &[u8] = include_bytes!("../static/icons/maskable-192.png");
+const MASKABLE_512: &[u8] = include_bytes!("../static/icons/maskable-512.png");
+const APPLE_TOUCH_ICON: &[u8] = include_bytes!("../static/icons/apple-touch-icon.png");
 
-fn static_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
+fn static_response_with_cache(
+    bytes: Vec<u8>,
+    content_type: &'static str,
+    cache_control: &'static str,
+) -> Response {
     Response::builder()
         .header(CONTENT_TYPE, content_type)
-        .header(CACHE_CONTROL, "public, max-age=3600")
+        .header(CACHE_CONTROL, cache_control)
         .body(Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn static_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
+    static_response_with_cache(bytes, content_type, "public, max-age=3600")
 }
 
 async fn styles() -> Response {
@@ -109,10 +135,53 @@ async fn scripts() -> Response {
     )
 }
 
+async fn manifest() -> Response {
+    static_response(
+        MANIFEST.as_bytes().to_vec(),
+        "application/manifest+json; charset=utf-8",
+    )
+}
+
+async fn service_worker() -> Response {
+    static_response_with_cache(
+        SERVICE_WORKER.as_bytes().to_vec(),
+        "application/javascript; charset=utf-8",
+        "no-cache",
+    )
+}
+
+async fn offline() -> Response {
+    static_response(OFFLINE_HTML.as_bytes().to_vec(), "text/html; charset=utf-8")
+}
+
 async fn material_font() -> Response {
     static_response(MATERIAL_FONT.to_vec(), "font/woff2")
 }
 
 async fn roboto_font() -> Response {
     static_response(ROBOTO_FONT.to_vec(), "font/woff2")
+}
+
+async fn icon_svg() -> Response {
+    static_response(ICON_SVG.as_bytes().to_vec(), "image/svg+xml")
+}
+
+async fn icon_192() -> Response {
+    static_response(ICON_192.to_vec(), "image/png")
+}
+
+async fn icon_512() -> Response {
+    static_response(ICON_512.to_vec(), "image/png")
+}
+
+async fn maskable_192() -> Response {
+    static_response(MASKABLE_192.to_vec(), "image/png")
+}
+
+async fn maskable_512() -> Response {
+    static_response(MASKABLE_512.to_vec(), "image/png")
+}
+
+async fn apple_touch_icon() -> Response {
+    static_response(APPLE_TOUCH_ICON.to_vec(), "image/png")
 }

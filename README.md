@@ -83,6 +83,10 @@ with the sample data.
   upstream color picker, stored in `localStorage`.
 - Responsive layout: three panes on wide screens, an off-canvas drawer and a
   full screen editor on narrow screens.
+- Installable PWA with a web app manifest, icons, theme color and a service
+  worker that caches the app shell and shows an offline page when the server
+  cannot be reached. Install it from the browser address bar or app menu on
+  localhost or HTTPS.
 - App settings screen with Look and feel, Task defaults, Task list options,
   Task edit screen, Date and time, Navigation drawer, Synchronization,
   Backups, Advanced and About.

@@ -295,7 +295,17 @@ fn render_app(data: &PageData) -> Html {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 meta name="color-scheme" content="light dark";
+                meta name="theme-color" content="#0061a4";
+                meta name="description" content="A local web UI port of the Tasks.org frontend";
+                meta name="application-name" content="Tasks";
+                meta name="apple-mobile-web-app-capable" content="yes";
+                meta name="apple-mobile-web-app-title" content="Tasks";
+                meta name="apple-mobile-web-app-status-bar-style" content="default";
                 title { "Tasks" }
+                link rel="manifest" href="/manifest.webmanifest";
+                link rel="icon" type="image/svg+xml" href="/static/icons/icon.svg";
+                link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png";
+                link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png";
                 script { (Html::from_already_escaped_const(THEME_BOOT_SCRIPT)) }
                 link rel="stylesheet" href="/static/app.css";
             }

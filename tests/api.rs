@@ -44,6 +44,9 @@ async fn home_page_renders_seeded_tasks_ui() {
     assert!(body.contains("Plan weekend trip"));
     assert!(body.contains("material-symbols-outlined"));
     assert!(body.contains("/static/app.css"));
+    assert!(body.contains("rel=\"manifest\" href=\"/manifest.webmanifest\""));
+    assert!(body.contains("name=\"theme-color\" content=\"#0061a4\""));
+    assert!(body.contains("rel=\"apple-touch-icon\""));
     assert!(body.contains("Today"));
     assert!(body.contains("Completed"));
 }
@@ -59,6 +62,7 @@ async fn static_assets_are_served() {
     let (status, js) = request(&app, Method::GET, "/static/app.js", None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(js.contains("toggle-task"));
+    assert!(js.contains("serviceWorker.register('/sw.js')"));
 
     let (status, font) = request(
         &app,
@@ -69,6 +73,62 @@ async fn static_assets_are_served() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(!font.is_empty());
+
+    let (status, manifest) = request(&app, Method::GET, "/manifest.webmanifest", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest: Value = parse(&manifest);
+    assert_eq!(manifest["name"], "Tasks");
+    assert_eq!(manifest["display"], "standalone");
+    assert_eq!(manifest["start_url"], "/");
+    assert_eq!(manifest["icons"].as_array().unwrap().len(), 4);
+    assert!(manifest["icons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|icon| icon["purpose"] == "maskable"));
+
+    let (status, sw) = request(&app, Method::GET, "/sw.js", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(sw.contains("tasks-rs-shell"));
+    assert!(sw.contains("/offline.html"));
+    assert!(sw.contains("skipWaiting"));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/sw.js")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(
+        response.headers().get(header::CACHE_CONTROL).and_then(|value| value.to_str().ok()),
+        Some("no-cache")
+    );
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()),
+        Some("application/javascript; charset=utf-8")
+    );
+
+    let (status, offline) = request(&app, Method::GET, "/offline.html", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(offline.contains("Tasks is offline"));
+
+    for path in [
+        "/static/icons/icon.svg",
+        "/static/icons/icon-192.png",
+        "/static/icons/icon-512.png",
+        "/static/icons/maskable-192.png",
+        "/static/icons/maskable-512.png",
+        "/static/icons/apple-touch-icon.png",
+    ] {
+        let (status, icon) = request(&app, Method::GET, path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(!icon.is_empty(), "{path}");
+    }
 }
 
 #[tokio::test]
