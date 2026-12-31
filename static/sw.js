@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tasks-rs-shell-v1';
+const CACHE_NAME = 'tasks-rs-shell-v2';
 const APP_SHELL = [
   '/offline.html',
   '/manifest.webmanifest',

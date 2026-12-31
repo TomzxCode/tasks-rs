@@ -45,6 +45,7 @@ async fn home_page_renders_seeded_tasks_ui() {
     assert!(body.contains("material-symbols-outlined"));
     assert!(body.contains("/static/app.css"));
     assert!(body.contains("rel=\"manifest\" href=\"/manifest.webmanifest\""));
+    assert!(body.contains("viewport-fit=cover"));
     assert!(body.contains("name=\"theme-color\" content=\"#0061a4\""));
     assert!(body.contains("rel=\"apple-touch-icon\""));
     assert!(body.contains("Today"));
@@ -58,6 +59,8 @@ async fn static_assets_are_served() {
     assert_eq!(status, StatusCode::OK);
     assert!(css.contains("--primary"));
     assert!(css.contains(".floating-toolbar"));
+    assert!(css.contains("height: 100dvh"));
+    assert!(css.contains("env(safe-area-inset-bottom"));
 
     let (status, js) = request(&app, Method::GET, "/static/app.js", None).await;
     assert_eq!(status, StatusCode::OK);

@@ -219,6 +219,7 @@ a {
 
 .app {
   height: 100vh;
+  height: 100dvh;
   width: 100%;
   overflow: hidden;
 }
@@ -497,6 +498,7 @@ a {
 .main {
   margin-left: var(--drawer-width);
   height: 100vh;
+  height: 100dvh;
   display: flex;
   overflow: hidden;
   background: var(--background);
@@ -578,6 +580,7 @@ a {
   flex: 1;
   overflow-y: auto;
   padding-bottom: 110px;
+  padding-bottom: calc(110px + env(safe-area-inset-bottom, 0px));
   scrollbar-width: thin;
 }
 
@@ -855,6 +858,7 @@ a {
 .floating-toolbar {
   position: absolute;
   bottom: 24px;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -897,6 +901,7 @@ a {
   width: 420px;
   flex: 0 0 420px;
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   background: var(--surface);
@@ -933,6 +938,7 @@ a {
   flex: 1;
   overflow-y: auto;
   padding: 8px 16px 120px;
+  padding-bottom: calc(120px + env(safe-area-inset-bottom, 0px));
   scrollbar-width: thin;
 }
 
@@ -1227,6 +1233,7 @@ a {
   left: 0;
   right: 0;
   bottom: 24px;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
   display: flex;
   justify-content: center;
   padding: 0 16px;
@@ -1786,10 +1793,12 @@ a {
 
   .floating-toolbar {
     bottom: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   }
 
   .editor-action-bar {
     bottom: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   }
 
   .editor-scroll {
@@ -2005,6 +2014,7 @@ a {
 .settings-screen {
   display: flex;
   height: 100vh;
+  height: 100dvh;
   background: var(--surface);
 }
 
@@ -2386,12 +2396,14 @@ a {
     display: block;
     position: relative;
     height: 100vh;
+    height: 100dvh;
   }
 
   .settings-nav,
   .settings-detail {
     width: 100%;
     height: 100vh;
+    height: 100dvh;
     border-right: none;
   }
 
