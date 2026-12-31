@@ -1,6 +1,6 @@
 [package]
 name = "tasks-rs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A Rust web UI port of the Tasks.org frontend"
 license = "GPL-3.0-only"
