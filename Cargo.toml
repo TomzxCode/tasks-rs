@@ -28,3 +28,7 @@ tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+strip = true
+lto = "thin"

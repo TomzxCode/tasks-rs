@@ -35,18 +35,20 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      - name: Build release binary
-        run: cargo build --release --locked
-
-  desktop:
-    name: Desktop build (Ubuntu)
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+  build:
+    name: Desktop build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
 
       - name: Install Tauri system dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -62,5 +64,34 @@ jobs:
       - name: Test desktop feature
         run: cargo test --locked --features desktop
 
+      # The desktop feature produces the single app binary: it opens the desktop
+      # window by default and runs as a web server with --web.
       - name: Build desktop binary
         run: cargo build --release --locked --features desktop
+
+      - name: Package binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            Linux-X64) platform="linux-x86_64" ;;
+            Linux-ARM64) platform="linux-arm64" ;;
+            macOS-X64) platform="macos-x86_64" ;;
+            macOS-ARM64) platform="macos-arm64" ;;
+            Windows-X64) platform="windows-x86_64" ;;
+            Windows-ARM64) platform="windows-arm64" ;;
+            *) platform="$(printf '%s-%s' "$RUNNER_OS" "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" ;;
+          esac
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            cp target/release/tasks-rs.exe "dist/tasks-rs-${platform}.exe"
+          else
+            cp target/release/tasks-rs "dist/tasks-rs-${platform}"
+            chmod +x "dist/tasks-rs-${platform}"
+          fi
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasks-rs-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error

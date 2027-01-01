@@ -22,7 +22,9 @@
       "static/icons/tauri/32x32.png",
       "static/icons/tauri/128x128.png",
       "static/icons/tauri/128x128@2x.png",
-      "static/icons/tauri/icon.png"
+      "static/icons/tauri/icon.png",
+      "static/icons/tauri/icon.icns",
+      "static/icons/tauri/icon.ico"
     ]
   }
 }

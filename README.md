@@ -59,7 +59,13 @@ server-only web app. Set `TASKS_DESKTOP_PORT` to change the desktop port; if
 that port is already in use, the window uses an ephemeral port for that launch
 and preferences are not kept for it.
 
-On Debian and Ubuntu, the desktop build needs:
+Prebuilt binaries for Linux, macOS, and Windows are attached to
+[Releases](https://github.com/TomzxCode/tasks-rs/releases). Each one is a single
+binary built with the `desktop` feature: run it with no arguments to open the
+desktop window, or with `--web` to run it as a local web server.
+
+On Debian and Ubuntu, the binary needs `libwebkit2gtk-4.1-0` and `libgtk-3-0`
+at runtime, and building from source needs:
 
 ```bash
 sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
